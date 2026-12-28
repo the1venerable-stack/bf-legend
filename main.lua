@@ -1,20 +1,14 @@
 --[[
-	⚔️ BF LEGEND ULTRA v10.0 — Codex Turbo & Delta Edition (2026)
+	⚔️ BF LEGEND ULTRA v11.0 — Codex Turbo & Delta Edition (2026)
 	▶ إعادة بناء كاملة ونظيفة بلغة Luau عالية الأداء، مخصصة لمنفّذَي Codex و Delta
 	▶ متوافق مع تحديثات Blox Fruits v31.0.2+ (ديسمبر 2026 — البحر 1/2/3 حتى لفل 3000)
 
-	✨ قدرات v10.0 الأساسية:
-	  • كشف تلقائي للمنفّذ (Codex / Delta / Standard) + طبقة ENV آمنة تفحص كل API قبل استخدامه
-	  • وضع Codex Turbo: واجهة مخفية (gethui)، حماية الخدمات (cloneref)، Anti-AFK حقيقي (getconnections)،
-	    تحقق ملكية الشبكة (isnetworkowner)، تشغيل سكلات الجوال الفوري (firesignal)،
-	    تصويب سكلات اختياري آمن (hookmetamethod محصور في RemoteEvent الأداة المجهزة فقط)،
-	    دعم FPS Cap و Auto-ReExec عبر queue_on_teleport
-	  • كاشف مهام شامل لـ v31.0.2 (يقرأ Defeat ... (x/y) والواجهة الكلاسيكية) — يأخذ المهمة مرة واحدة فقط
-	  • نظام الموجة وقفل الهدف (Wave Lock): يقتل البوت بالكامل ولا ينتقل لمن رسبن حتى ينهي الموجة
-	  • تجميع الوحوش بزر تشغيل/إطفاء (Bring Mobs ON = جمع حتى 50 / OFF = فردي 1v1)
-	  • ضرب جميع البوتات المحيطة (Multi-Hit All) حتى 60 هدفاً بأقصى سرعة (0.015s)
-	  • ماستري ذكي للسيف والفاكهة: يدمج بالبوكس فوق الوحش حتى ينزل دمه ثم يوقف البوكس تماماً وينهيه بالفاكهة أو السيف
-	  • حركة مثالية ضمن حدود اللعبة (Tween 300 / Walk 32 / Fly 150) مع حماية Anti-Rubberband وبوابات كل البحار
+	✨ تحديثات v11.0:
+	  • جمع الكاندي والهدايا الذكي: يذهب فقط للهدايا الشغالة ذات اللمعان/التفاعل/الدم (يتجاهل الديكور)
+	    وإذا أخرجت الهدية بوتات (1 أو 2 أو 3 أو أكثر) يقفل على المنطقة ويقتلهم جميعاً قبل الانتقال للهدية التالية
+	  • تحديد سلاح القتل بشكل مستقل لكل من (الفارم والتلفيل) و(البوسات):
+	    بوكسات | سيوف | فاكهة (دمج بوكسات ثم إنهاء بسكلات الفاكهة) | فاكهة كلك (ضرب M1 للضوء وكيتسوني وغيرها) | جن (بازوكا وغيرها)
+	  • كشف تلقائي للمنفّذ (Codex / Delta) + كاشف المهام v31.0.2 + قفل الموجة + Bring Mobs + Multi-Hit All
 --]]
 
 if not game:IsLoaded() then
@@ -138,6 +132,8 @@ local S = {
 	auraPrediction = true,
 	autoEquip = true,
 	weapon = "auto",
+	farmWeaponMode = "بوكسات",
+	bossWeaponMode = "بوكسات",
 	autoHaki = true,
 	autoKen = false,
 	autoRaceV3 = false,
@@ -349,10 +345,17 @@ local RT = {
 	lastKilledPos = nil,
 	waveSet = setmetatable({}, {__mode = "k"}),
 	visitedChests = setmetatable({}, {__mode = "k"}),
+	visitedGifts = setmetatable({}, {__mode = "k"}),
+	lockedGift = nil,
+	lockedGiftPos = nil,
+	lockedGiftSince = 0,
+	lockedGiftGraceUntil = 0,
 	visitedRaidIslands = {},
 	bossSpotCheck = {},
 	questLabelRef = nil,
 	masteryFinishing = false,
+	modeFinishing = false,
+	activeCombatMode = "بوكسات",
 	spawnPatrolIdx = 0,
 	qs = {
 		id = nil,
@@ -385,7 +388,7 @@ function Util.toast(title, text)
 end
 
 if not SEA then
-	Util.toast("BF Legend Ultra 10.0", "يعمل داخل Blox Fruits فقط.")
+	Util.toast("BF Legend Ultra 11.0", "يعمل داخل Blox Fruits فقط.")
 	return
 end
 
@@ -462,8 +465,8 @@ end
 
 -- إدارة ملفات الإعدادات
 local CFG_DIR = "BFLegendUltra"
-local CFG_PATH = CFG_DIR .. "/config_v10.json"
-local CFG_FALLBACK = "BFLegend_Config_v10.json"
+local CFG_PATH = CFG_DIR .. "/config_v11.json"
+local CFG_FALLBACK = "BFLegend_Config_v11.json"
 
 function Util.saveConfig()
 	if not ENV.writefile then return false end
@@ -769,6 +772,7 @@ DB.Accessories = {
 }
 DB.RaidChips = {"Flame","Ice","Quake","Light","Dark","String","Rumble","Magma","Human: Buddha","Sand","Bird: Phoenix","Dough","Shadow","Control","Spirit","Venom","Dragon","Kitsune","Magnet"}
 DB.Stats = {"Melee","Defense","Sword","Gun","Demon Fruit"}
+DB.CombatModes = {"بوكسات","سيوف","فاكهة","فاكهة كلك","جن"}
 DB.Rods = {"Fishing Rod","Bronze Rod","Iron Rod","Coral Rod","Sunken Rod","Mythical Rod","Leviathan Rod","Magnet Rod"}
 DB.Baits = {"Basic Bait","Apple Bait","Golden Bait","Bread Bait","Shrimp Bait","Truffle Bait","Mystery Bait","Shark Bait"}
 DB.SeaZones = {"Zone 1","Zone 2","Zone 3","Zone 4","Zone 5","Zone 6"}
@@ -783,7 +787,7 @@ DB.Codes = {
 local Net = {Remotes = Svc.RS:WaitForChild("Remotes", 15), atk = nil, hit = nil, commE = nil, lastCheck = 0}
 Net.CommF = Net.Remotes and Net.Remotes:WaitForChild("CommF_", 10)
 if not Net.CommF then
-	Util.toast("BF Legend Ultra 10.0", "تعذر الاتصال بـ CommF_ — أعد الدخول.")
+	Util.toast("BF Legend Ultra 11.0", "تعذر الاتصال بـ CommF_ — أعد الدخول.")
 	return
 end
 
@@ -1174,7 +1178,7 @@ function Nav.serverHop(lowPlayers)
 		end
 		Svc.TP:Teleport(game.PlaceId, lp)
 	end)
-	if not ok then Util.toast("BF Legend Ultra 10.0", "تعذر التبديل: " .. tostring(err)) end
+	if not ok then Util.toast("BF Legend Ultra 11.0", "تعذر التبديل: " .. tostring(err)) end
 end
 
 -- ===================== 7) محرك القتال والمهارات (Codex Aim + Mobile Tap) =====================
@@ -1559,7 +1563,88 @@ function Combat.offset()
 	return Vector3.new(0, h, 0)
 end
 
-function Combat.attackMob(mob, customY, stopCheck)
+function Combat.equipForMode(mode)
+	local m = mode or "بوكسات"
+	if S.weapon ~= "auto" and S.weapon ~= "" and m == "بوكسات" then
+		local t = Util.getTool(S.weapon)
+		local h = Util.hum()
+		if t and h then pcall(function() h:EquipTool(t) end); return true end
+	end
+	if m == "سيوف" then
+		return Combat.equipCat({"sword"})
+	elseif m == "فاكهة كلك" then
+		return Combat.equipCat({"blox fruit", "fruit"})
+	elseif m == "جن" then
+		return Combat.equipCat({"gun"})
+	else
+		return Combat.equipMelee()
+	end
+end
+
+function Combat.applyAttackForMode(targetPos, mode, hpPct, nameFilter)
+	local m = mode or "بوكسات"
+	RT.activeCombatMode = m
+	Combat.buso()
+
+	if m == "سيوف" then
+		RT.modeFinishing = false
+		Combat.equipCat({"sword"})
+		if S.safeMode or not Combat.hitEnemies(targetPos, 95, nameFilter) then
+			Combat.click()
+		end
+	elseif m == "فاكهة كلك" then
+		RT.modeFinishing = false
+		Combat.equipCat({"blox fruit", "fruit"})
+		Combat.aim(targetPos)
+		if S.safeMode then
+			Combat.click()
+		else
+			Combat.hitEnemies(targetPos, 95, nameFilter)
+			Combat.click()
+		end
+	elseif m == "جن" then
+		RT.modeFinishing = false
+		Combat.equipCat({"gun"})
+		Combat.aim(targetPos)
+		Combat.click()
+		if os.clock() - Combat.lastSkill > math.max(0.25, S.skillDelay) then
+			Combat.lastSkill = os.clock()
+			if S.masteryZ then Combat.skill("Z", targetPos) end
+			if S.masteryX then Combat.skill("X", targetPos) end
+		end
+	elseif m == "فاكهة" then
+		if (hpPct or 100) > (S.masteryHealthPct or 22) then
+			RT.modeFinishing = false
+			Combat.equipMelee()
+			if S.safeMode then
+				Combat.click()
+			else
+				Combat.hitEnemies(targetPos, 95, nameFilter, S.masteryHealthPct or 22)
+			end
+		else
+			RT.modeFinishing = true
+			Combat.equipCat({"blox fruit", "fruit"})
+			Combat.aim(targetPos)
+			if os.clock() - Combat.lastSkill > math.max(0.2, S.skillDelay) then
+				Combat.lastSkill = os.clock()
+				if S.masteryZ then Combat.skill("Z", targetPos) end
+				if S.masteryX then Combat.skill("X", targetPos) end
+				if S.masteryC then Combat.skill("C", targetPos) end
+				if S.masteryV then Combat.skill("V", targetPos) end
+				if S.masteryF then Combat.skill("F", targetPos) end
+			end
+			Combat.click()
+		end
+	else
+		RT.modeFinishing = false
+		Combat.equipForMode("بوكسات")
+		if S.safeMode or not Combat.hitEnemies(targetPos, 95, nameFilter) then
+			Combat.click()
+		end
+	end
+end
+
+function Combat.attackMob(mob, customY, stopCheck, modeOverride)
 	if not mob or not mob.Parent then return end
 	local hrp, h = mob:FindFirstChild("HumanoidRootPart"), mob:FindFirstChildOfClass("Humanoid")
 	local r = Util.root()
@@ -1579,15 +1664,61 @@ function Combat.attackMob(mob, customY, stopCheck)
 		if not mob.Parent or h.Health <= 0 then return end
 	end
 	local cHrp = mob:FindFirstChild("HumanoidRootPart")
-	if not cHrp then return end
+	local ch = mob:FindFirstChildOfClass("Humanoid")
+	if not cHrp or not ch or ch.Health <= 0 then return end
 	RT.hoverPos = cHrp.Position + off
 	RT.lookTarget = cHrp.Position
+	RT.aimLockPos = cHrp.Position
 	RT.isHover = true
-	Combat.equipBest()
-	Combat.buso()
-	if S.safeMode or not Combat.hitEnemies(cHrp.Position, 95, S.hitAllMobs and nil or mob.Name) then
-		Combat.click()
+	local pct = ch.MaxHealth > 0 and (ch.Health / ch.MaxHealth * 100) or 100
+	local mode = modeOverride or S.farmWeaponMode or "بوكسات"
+	Combat.applyAttackForMode(cHrp.Position, mode, pct, S.hitAllMobs and nil or mob.Name)
+end
+
+-- الهجوم على صندوق هدية شغّال (غير Humanoid أو Humanoid)
+function Combat.attackGiftTarget(giftInst, giftPart, stopCheck)
+	if not giftInst or not giftInst.Parent or not giftPart or not giftPart.Parent then return false end
+	local r = Util.root()
+	if not r then return false end
+	local off = Combat.offset()
+	local tPos = giftPart.Position + off
+	if (r.Position - tPos).Magnitude > 24 then
+		RT.isHover = false
+		Nav.goTo(tPos, S.tweenSpeed, function()
+			if stopCheck and stopCheck() then return true end
+			if not giftInst.Parent or not giftPart.Parent then return true end
+			local nr = Util.root()
+			return nr and (nr.Position - (giftPart.Position + off)).Magnitude <= 20
+		end)
+		if stopCheck and stopCheck() then Nav.stopHover(); return false end
+		if not giftInst.Parent or not giftPart.Parent then return false end
 	end
+	RT.hoverPos = giftPart.Position + off
+	RT.lookTarget = giftPart.Position
+	RT.aimLockPos = giftPart.Position
+	RT.isHover = true
+	local mode = S.farmWeaponMode or "بوكسات"
+	if mode == "فاكهة" then mode = "فاكهة كلك" end
+	Combat.equipForMode(mode)
+	Combat.buso()
+	local atk, hit = Net.resolve()
+	if atk and hit then
+		pcall(function()
+			atk:FireServer(0)
+			hit:FireServer(giftPart, {{giftInst, giftPart}})
+		end)
+	end
+	Combat.aim(giftPart.Position)
+	Combat.click()
+	if giftInst:FindFirstChildWhichIsA("TouchTransmitter", true) then
+		Nav.touch(giftPart, true)
+	end
+	local pr = giftInst:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if pr and pr.Enabled then Nav.prompt(pr) end
+	if giftInst:FindFirstChildWhichIsA("ClickDetector", true) then
+		Nav.clicks(giftInst)
+	end
+	return true
 end
 
 -- ===================== 8) نظام المهام والموجات (كاشف v31.0.2) =====================
@@ -1911,9 +2042,177 @@ function World.nearestChest(maxDist)
 	return best
 end
 
+-- فحص الهدايا الشغّالة فقط (لمعان / مؤثرات / إضاءة / دم حي / تفاعل فعلي) وتجاهل الديكور والحاويات
+local function isGiftInactiveState(inst)
+	for _, attr in ipairs({"Opened", "Claimed", "Collected", "Disabled", "IsOpened", "IsClaimed"}) do
+		local ok, val = pcall(function() return inst:GetAttribute(attr) end)
+		if ok and val == true then return true end
+	end
+	for _, attr in ipairs({"Active", "Enabled", "Available"}) do
+		local ok, val = pcall(function() return inst:GetAttribute(attr) end)
+		if ok and val == false then return true end
+	end
+	for _, nm in ipairs({"Opened", "Claimed", "Collected", "Disabled"}) do
+		local bv = inst:FindFirstChild(nm)
+		if bv and bv:IsA("BoolValue") and bv.Value == true then return true end
+	end
+	for _, nm in ipairs({"Active", "Enabled"}) do
+		local bv = inst:FindFirstChild(nm)
+		if bv and bv:IsA("BoolValue") and bv.Value == false then return true end
+	end
+	return false
+end
+
+local function isGiftName(name)
+	local nl = name:lower()
+	if nl:find("tree", 1, true) or nl:find("decor", 1, true) or nl:find("sign", 1, true)
+		or nl:find("npc", 1, true) or nl:find("shop", 1, true) or nl:find("stand", 1, true)
+		or nl:find("spawn", 1, true) or nl:find("folder", 1, true) or nl:find("island", 1, true)
+		or nl:find("zone", 1, true) or nl:find("area", 1, true) then
+		return false
+	end
+	return nl:find("gift", 1, true) or nl:find("present", 1, true)
+		or nl:find("christmas box", 1, true) or nl:find("candy box", 1, true)
+end
+
+local function isGiftContainer(inst)
+	if inst:IsA("Folder") then return true end
+	local nl = inst.Name:lower()
+	if nl == "gifts" or nl == "presents" or nl == "giftboxes" or nl == "presentboxes" or nl == "giftdrop" or nl == "presentdrop" then
+		return true
+	end
+	local matchChildren = 0
+	for _, ch in ipairs(inst:GetChildren()) do
+		if ch:IsA("Model") and isGiftName(ch.Name) then
+			matchChildren = matchChildren + 1
+			if matchChildren >= 2 then return true end
+		end
+	end
+	return false
+end
+
+function World.hasActiveGiftSignal(inst, part)
+	if not inst or not inst.Parent then return false end
+	if isGiftInactiveState(inst) then return false end
+	if part and part:IsA("BasePart") and part.Transparency >= 0.95 then return false end
+	local h = inst:FindFirstChildOfClass("Humanoid")
+	if h then
+		return h.Health > 0
+	end
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("ParticleEmitter") and d.Enabled then return true
+		elseif d:IsA("Sparkles") and d.Enabled then return true
+		elseif d:IsA("Fire") and d.Enabled then return true
+		elseif d:IsA("Beam") and d.Enabled then return true
+		elseif (d:IsA("PointLight") or d:IsA("SurfaceLight") or d:IsA("SpotLight")) and d.Enabled and d.Brightness > 0 then return true
+		elseif d:IsA("Highlight") and d.Enabled then return true
+		elseif d:IsA("ProximityPrompt") and d.Enabled and d.MaxActivationDistance > 0 then return true
+		elseif d:IsA("ClickDetector") and d.MaxActivationDistance > 0 then return true
+		elseif d:IsA("TouchTransmitter") then return true
+		elseif d:IsA("BillboardGui") and d.Enabled then return true
+		end
+	end
+	return false
+end
+
+function World.findActiveGift(maxDist)
+	local r = Util.root()
+	if not r then return nil, nil, false end
+	local bestInst, bestPart, bestIsMob, bestD = nil, nil, false, maxDist or 6500
+
+	-- أولوية 1: صناديق هدايا حية داخل مجلد Enemies (تكون قابلة للضرب مباشرة)
+	local ef = Util.enemies()
+	if ef then
+		for _, m in ipairs(ef:GetChildren()) do
+			if m:IsA("Model") and isGiftName(m.Name) and not isGiftContainer(m) then
+				local h = m:FindFirstChildOfClass("Humanoid")
+				local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true)
+				if h and h.Health > 0 and p and not isGiftInactiveState(m) then
+					local untilT = RT.visitedGifts[m]
+					if not untilT or os.clock() >= untilT then
+						local d = (p.Position - r.Position).Magnitude
+						if d < bestD then
+							bestD, bestInst, bestPart, bestIsMob = d, m, p, true
+						end
+					end
+				end
+			end
+		end
+	end
+	if bestInst then return bestInst, bestPart, bestIsMob end
+
+	-- أولوية 2: هدايا شغّالة ذات لمعان/إضاءة/مؤثرات/تفاعل في Map ثم Workspace (بدون تكرار فحص Map)
+	local mp = Svc.WS:FindFirstChild("Map")
+	local cam = Svc.WS.CurrentCamera
+	local myChar = Util.char()
+	local roots = {}
+	if mp then roots[#roots + 1] = mp end
+	roots[#roots + 1] = Svc.WS
+
+	for rIdx, rf in ipairs(roots) do
+		local q, head, seen = {rf}, 1, 0
+		while head <= #q and seen < 45000 do
+			local cur = q[head]; head = head + 1; seen = seen + 1
+			for _, ch in ipairs(cur:GetChildren()) do
+				local skip = (ch == ef) or (ch == cam) or (ch == myChar)
+					or (ch.Name == "Characters") or (ch.Name == "BFL_ESP") or (ch.Name == "Terrain")
+					or ch:IsA("Tool") or (rIdx > 1 and mp and ch == mp)
+				if not skip then
+					local isContainer = isGiftContainer(ch)
+					if not isContainer and (ch:IsA("Model") or ch:IsA("BasePart")) then
+						local parentIsGift = ch:IsA("BasePart") and ch.Parent and ch.Parent:IsA("Model")
+							and isGiftName(ch.Parent.Name) and not isGiftContainer(ch.Parent)
+						if not parentIsGift and isGiftName(ch.Name) then
+							local untilT = RT.visitedGifts[ch]
+							if not untilT or os.clock() >= untilT then
+								local p = ch:IsA("BasePart") and ch or (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChildWhichIsA("BasePart", true))
+								if p and p:IsA("BasePart") and World.hasActiveGiftSignal(ch, p) then
+									local d = (p.Position - r.Position).Magnitude
+									if d < bestD then
+										bestD = d
+										bestInst = ch
+										bestPart = p
+										bestIsMob = (ch:FindFirstChildOfClass("Humanoid") ~= nil)
+									end
+								end
+							end
+						end
+					end
+					if ch:IsA("Folder") or ch:IsA("Model") then
+						q[#q + 1] = ch
+					end
+				end
+			end
+		end
+		if bestInst then break end
+	end
+	return bestInst, bestPart, bestIsMob
+end
+
+function World.findGiftGuardMob(centerPos, radius)
+	if not centerPos then return nil end
+	local ef = Util.enemies()
+	if not ef then return nil end
+	local best, bd = nil, radius or 160
+	for _, m in ipairs(ef:GetChildren()) do
+		if m:IsA("Model") and not isGiftName(m.Name) then
+			local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
+			if h and h.Health > 0 and hrp then
+				local d = (hrp.Position - centerPos).Magnitude
+				if d <= bd then
+					bd = d
+					best = m
+				end
+			end
+		end
+	end
+	return best
+end
+
 function World.huntBoss(bossName, stopCheck)
+	local mode = S.bossWeaponMode or "بوكسات"
 	local mob = Combat.findMob(bossName)
-	if mob then Combat.attackMob(mob, nil, stopCheck); return true end
+	if mob then Combat.attackMob(mob, nil, stopCheck, mode); return true end
 	local low = bossName:lower()
 	for _, m in ipairs(Svc.RS:GetChildren()) do
 		if m:IsA("Model") and (Combat.exactMob(m.Name, bossName) or m.Name:lower():find(low, 1, true)) then
@@ -1984,7 +2283,8 @@ end
 
 function World.stopFarmState()
 	Nav.cancelMove()
-	RT.currentMob, RT.lastKilledPos, RT.masteryFinishing, RT.aimLockPos = nil, nil, false, nil
+	RT.currentMob, RT.lastKilledPos, RT.masteryFinishing, RT.modeFinishing, RT.aimLockPos = nil, nil, false, false, nil
+	RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
 	table.clear(RT.waveSet)
 	if not World.anyHoverActive() then Nav.stopHover() end
 end
@@ -2074,7 +2374,7 @@ do
 	local badge = ENV.isCodex and " • Codex Turbo" or (ENV.isDelta and " • Delta Pro" or (" • " .. ENV.executorName))
 	mk("TextLabel", {
 		BackgroundTransparency = 1, Position = UDim2.new(0, 78, 0, 0), Size = UDim2.new(1, -90, 1, 0),
-		Text = "⚔️ أسطورة الفواكه v10.0" .. badge, Font = Enum.Font.GothamBold, TextSize = 15,
+		Text = "⚔️ أسطورة الفواكه v11.0" .. badge, Font = Enum.Font.GothamBold, TextSize = 15,
 		TextColor3 = COL.gold2, TextXAlignment = Enum.TextXAlignment.Right,
 	}, header)
 
@@ -2261,6 +2561,7 @@ do
 			local v = math.clamp(math.floor((minV + p * span) / step + 0.5) * step, minV, maxV)
 			v = (step < 1) and tonumber(string.format("%.3f", v)) or math.floor(v + 0.5)
 			fill.Size = UDim2.new(p, 0, 1, 0); vl.Text = tostring(v)
+			if key then UI.syncKey(key, scaleF and (v / scaleF) or v) end
 			if cb then pcall(cb, v) end
 		end
 		local drag, di = false, nil
@@ -2402,8 +2703,11 @@ do -- التلفيل
 	UI.toggle(t, "توقع الهالة", S.auraPrediction, function(v) S.auraPrediction = v end, "auraPrediction")
 
 	UI.section(t, "السلاح والهاكي")
+	UI.dropdown(t, "سلاح قتل الفارم والتلفيل", DB.CombatModes, S.farmWeaponMode, function(v) S.farmWeaponMode = v; RT.modeFinishing = false end, "farmWeaponMode")
+	UI.slider(t, "دم البوت للتحويل للفاكهة (وضع فاكهة) %", 5, 70, S.masteryHealthPct, function(v) S.masteryHealthPct = v end, "masteryHealthPct")
+	UI.label(t, "بوكسات: أساليب | سيوف: سيف | فاكهة: دمج بوكسات وإنهاء بسكلات | فاكهة كلك: ضرب M1 | جن: بازوكا وغيرها.", UI.COL.muted)
 	UI.toggle(t, "تجهيز أفضل سلاح تلقائياً", S.autoEquip, function(v) S.autoEquip = v end, "autoEquip")
-	UIx.weaponDrop = UI.dropdown(t, "اختر السلاح", {"auto"}, "auto", function(v) S.weapon = v end, "weapon")
+	UIx.weaponDrop = UI.dropdown(t, "سلاح مخصص (مع وضع بوكسات)", {"auto"}, "auto", function(v) S.weapon = v end, "weapon")
 	UI.toggle(t, "هاكي التسلح (Buso)", S.autoHaki, function(v) S.autoHaki = v end, "autoHaki")
 	UI.toggle(t, "هاكي الملاحظة (Ken)", S.autoKen, function(v) S.autoKen = v end, "autoKen")
 	UI.toggle(t, "قدرة العرق V3", S.autoRaceV3, function(v) S.autoRaceV3 = v end, "autoRaceV3")
@@ -2477,6 +2781,9 @@ end
 
 do -- البوسات
 	local t = UI.tab("البوسات", "👹")
+	UI.section(t, "سلاح قتل البوسات")
+	UI.dropdown(t, "سلاح قتل البوسات", DB.CombatModes, S.bossWeaponMode, function(v) S.bossWeaponMode = v; RT.modeFinishing = false end, "bossWeaponMode")
+	UI.label(t, "بوكسات | سيوف | فاكهة (دمج+سكلات) | فاكهة كلك (الضوء/كيتسوني...) | جن (بازوكا وغيرها).", UI.COL.muted)
 	local function bossList()
 		local l, seen = {}, {}
 		local function add(n) if n and not seen[n] then seen[n] = true; l[#l + 1] = n end end
@@ -2526,7 +2833,7 @@ do -- الأحداث وتحديث 2026
 	local t = UI.tab("الأحداث", "🎄")
 	UI.section(t, "الكريسماس 2026 & v31")
 	UI.toggle(t, "فارم الكريسماس (أعداء + هدايا + Krampus)", S.autoChristmas, function(v) S.autoChristmas = v; if not v then World.stopFarmState() end end, "autoChristmas")
-	UI.toggle(t, "جمع صناديق الهدايا", S.autoGiftBoxes, function(v) S.autoGiftBoxes = v end, "autoGiftBoxes")
+	UI.toggle(t, "جمع الهدايا الشغّالة فقط (لمعان + قتل البوتات حولها)", S.autoGiftBoxes, function(v) S.autoGiftBoxes = v; if not v then RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0; World.stopFarmState() end end, "autoGiftBoxes")
 	UI.toggle(t, "توصيل هدايا سانتا", S.autoSantaDelivery, function(v) S.autoSantaDelivery = v end, "autoSantaDelivery")
 	UI.toggle(t, "بوس كرامبوس (Krampus)", S.autoKrampus, function(v) S.autoKrampus = v; if not v then World.stopFarmState() end end, "autoKrampus")
 	UI.toggle(t, "دائرة الهدايا المجانية (North Pole)", S.autoPresentDrop, function(v) S.autoPresentDrop = v end, "autoPresentDrop")
@@ -2810,7 +3117,8 @@ end
 
 Util.connect(lp.CharacterAdded, function(nc)
 	Nav.cancelMove(); Nav.stopHover(); Nav.stopFly()
-	RT.currentMob, RT.lastKilledPos, RT.masteryFinishing = nil, nil, false
+	RT.currentMob, RT.lastKilledPos, RT.masteryFinishing, RT.modeFinishing = nil, nil, false, false
+	RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
 	table.clear(RT.waveSet)
 	task.spawn(function()
 		local h = nc:WaitForChild("Humanoid", 10)
@@ -2923,13 +3231,63 @@ local TASKS = {
 	{name = "الأحداث 2026", fn = function()
 		if S.autoKrampus and World.huntBoss("Krampus", function() return not S.autoKrampus end) then return true end
 		if S.autoChristmas then
-			local b = Combat.findMob("Krampus"); if b then Combat.attackMob(b, nil, function() return not S.autoChristmas end); return true end
+			local b = Combat.findMob("Krampus"); if b then Combat.attackMob(b, nil, function() return not S.autoChristmas end, S.bossWeaponMode); return true end
 			local f = Combat.findMob("Elf") or Combat.findMob("Grinch") or Combat.findMob("Santa") or Combat.findMob("Nutcracker") or Combat.findMob("Gingerbread")
-			if f then Combat.bring(f.HumanoidRootPart.Position, nil, S.bringRadius); Combat.attackMob(f, nil, function() return not S.autoChristmas end); return true end
+			if f then Combat.bring(f.HumanoidRootPart.Position, nil, S.bringRadius); Combat.attackMob(f, nil, function() return not S.autoChristmas end, S.farmWeaponMode); return true end
 		end
 		if S.autoGiftBoxes or S.autoChristmas then
-			local g = Nav.findByName({"gift", "present", "christmas box"}, 6000, Svc.WS:FindFirstChild("Map") or Svc.WS, true)
-			if g then Nav.goTo(g.Position + Vector3.new(0, 4, 0), S.tweenSpeed); Nav.touch(g, true); Nav.prompt(g:FindFirstChildWhichIsA("ProximityPrompt", true)); return true end
+			local stopFn = function() return not (S.autoGiftBoxes or S.autoChristmas) end
+			-- 1) إذا قُفلنا على هدية، اقتل كل البوتات (1 أو 2 أو 3+) التي طلعت حولها أولاً ولا تتركها أبداً
+			if RT.lockedGiftPos then
+				local guard = World.findGiftGuardMob(RT.lockedGiftPos, 165)
+				if guard then
+					RT.lockedGiftSince = os.clock()
+					RT.lockedGiftGraceUntil = 0
+					Combat.bring(guard.HumanoidRootPart.Position, nil, S.bringRadius)
+					Combat.attackMob(guard, nil, stopFn, S.farmWeaponMode)
+					return true
+				end
+				-- 2) تحقق إن كانت الهدية نفسها لا تزال شغّالة بلمعان أو دم
+				local g = RT.lockedGift
+				if g and g.Parent and (os.clock() - RT.lockedGiftSince < 25) then
+					local gp = g:IsA("BasePart") and g or (g:FindFirstChild("HumanoidRootPart") or g:FindFirstChildWhichIsA("BasePart", true))
+					if gp and World.hasActiveGiftSignal(g, gp) then
+						RT.lockedGiftPos = gp.Position
+						RT.lockedGiftGraceUntil = 0
+						local gh = g:FindFirstChildOfClass("Humanoid")
+						if gh and gh.Health > 0 then
+							Combat.attackMob(g, nil, stopFn, S.farmWeaponMode)
+						else
+							Combat.attackGiftTarget(g, gp, stopFn)
+						end
+						return true
+					end
+				end
+				-- مهلة انتظار قصيرة لظهور البوتات التي ترسبن بعد فتح/تدمير الهدية مباشرة
+				if RT.lockedGiftGraceUntil == 0 then
+					RT.lockedGiftGraceUntil = os.clock() + 1.8
+					return true
+				elseif os.clock() < RT.lockedGiftGraceUntil then
+					return true
+				end
+				if g then RT.visitedGifts[g] = os.clock() + 10 end
+				RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
+			end
+
+			-- 3) البحث عن هدية شغّالة فيها لمعان أو قابلة للضرب فقط
+			local gi, gp, isMob = World.findActiveGift(6500)
+			if gi and gp then
+				RT.lockedGift = gi
+				RT.lockedGiftPos = gp.Position
+				RT.lockedGiftSince = os.clock()
+				RT.lockedGiftGraceUntil = 0
+				if isMob then
+					Combat.attackMob(gi, nil, stopFn, S.farmWeaponMode)
+				else
+					Combat.attackGiftTarget(gi, gp, stopFn)
+				end
+				return true
+			end
 		end
 		if S.autoPresentDrop then
 			local xp = Nav.islandPos("North Pole") or Nav.islandPos("Christmas Island")
@@ -2948,18 +3306,18 @@ local TASKS = {
 
 	{name = "البوسات", fn = function()
 		if S.autoFactory and SEA == 2 then
-			local c = Combat.findMob("Core"); if c then Combat.attackMob(c, 10, function() return not S.autoFactory end); return true end
+			local c = Combat.findMob("Core"); if c then Combat.attackMob(c, 10, function() return not S.autoFactory end, S.bossWeaponMode); return true end
 			local r = Util.root(); if r and (r.Position - Vector3.new(436, 211, -432)).Magnitude > 140 then Nav.goTo(Vector3.new(436, 211, -432), S.tweenSpeed); return true end
 		end
 		if S.autoKillIndra and World.huntBoss("rip_indra True Form", function() return not S.autoKillIndra end) then return true end
 		if S.autoTyrant and World.huntBoss("Tyrant of the Skies", function() return not S.autoTyrant end) then return true end
 		if S.autoBoss and S.boss ~= "" and World.huntBoss(S.boss, function() return not S.autoBoss end) then return true end
 		if S.autoAllBoss then
-			local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do if Combat.isBoss(m) then local h = m:FindFirstChildOfClass("Humanoid"); if h and h.Health > 0 then Combat.attackMob(m, nil, function() return not S.autoAllBoss end); return true end end end end
+			local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do if Combat.isBoss(m) then local h = m:FindFirstChildOfClass("Humanoid"); if h and h.Health > 0 then Combat.attackMob(m, nil, function() return not S.autoAllBoss end, S.bossWeaponMode); return true end end end end
 			for _, m in ipairs(Svc.RS:GetChildren()) do if Combat.isBoss(m) then local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); if p then Nav.goTo(p.Position + Vector3.new(0, 20, 0), S.tweenSpeed); return true end end end
 		end
 		if S.autoElite or S.eliteHop then
-			local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do local nl = m.Name:lower(); if nl:find("diablo", 1, true) or nl:find("deandre", 1, true) or nl:find("urban", 1, true) then local h = m:FindFirstChildOfClass("Humanoid"); if h and h.Health > 0 then if not Quest.visible() then Net.comm("EliteHunter") end; Combat.attackMob(m, nil, function() return not (S.autoElite or S.eliteHop) end); return true end end end end
+			local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do local nl = m.Name:lower(); if nl:find("diablo", 1, true) or nl:find("deandre", 1, true) or nl:find("urban", 1, true) then local h = m:FindFirstChildOfClass("Humanoid"); if h and h.Health > 0 then if not Quest.visible() then Net.comm("EliteHunter") end; Combat.attackMob(m, nil, function() return not (S.autoElite or S.eliteHop) end, S.bossWeaponMode); return true end end end end
 			for _, m in ipairs(Svc.RS:GetChildren()) do local nl = m.Name:lower(); if nl:find("diablo", 1, true) or nl:find("deandre", 1, true) or nl:find("urban", 1, true) then local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); if p then if not Quest.visible() then Net.comm("EliteHunter") end; Nav.goTo(p.Position + Vector3.new(0, 20, 0), S.tweenSpeed); return true end end end
 			if S.autoElite and not Quest.visible() and SEA == 3 and os.clock() - lastEH > 15 then
 				lastEH = os.clock(); local np = Vector3.new(-5419, 314, -2823); local r = Util.root(); if r and (r.Position - np).Magnitude > 40 then Nav.goTo(np, S.tweenSpeed) end; Net.comm("EliteHunter")
@@ -3173,7 +3531,7 @@ local TASKS = {
 		if wa then
 			local wh = wa + Vector3.new(0, math.max(12, S.farmHeight), 0)
 			if (r.Position - wh).Magnitude > 22 then RT.isHover = false; Nav.goTo(wh, S.tweenSpeed, function() return not S.autoLevel or #Quest.aliveMobs(q.mob, wa, 4500) > 0 end) end
-			if S.autoLevel then RT.hoverPos, RT.lookTarget, RT.isHover = wh, wa, true; Combat.equipBest(); Combat.buso() end
+			if S.autoLevel then RT.hoverPos, RT.lookTarget, RT.isHover = wh, wa, true; Combat.equipForMode(S.farmWeaponMode); Combat.buso() end
 		end
 		return true
 	end},
@@ -3229,17 +3587,21 @@ task.spawn(function()
 end)
 
 -- ===================== 15) الحلقات المساندة =====================
-task.spawn(function() -- الضرب الخارق المستمر والهالة (مع حماية الماستري)
+task.spawn(function() -- الضرب الخارق المستمر والهالة (يحترم سلاح الفارم وسلاح البوس والماستري)
 	while not RT.stopped do
 		task.wait(math.max(0.01, S.fastDelay or 0.015))
 		if not S.safeMode and Util.alive() then
 			if S.killAura then
 				pcall(function()
 					local r = Util.root(); if not r then return end
-					if RT.currentTask == "الماستري" and RT.masteryFinishing then return end
-					Combat.equipBest(); Combat.buso()
+					if (RT.currentTask == "الماستري" and RT.masteryFinishing) or RT.modeFinishing then return end
+					local mode = (RT.currentTask == "البوسات") and S.bossWeaponMode or S.farmWeaponMode
+					if mode == "جن" then return end
+					local floor = (RT.currentTask == "الماستري" or mode == "فاكهة") and S.masteryHealthPct or nil
+					Combat.equipForMode(mode == "فاكهة" and "بوكسات" or mode)
+					Combat.buso()
 					local c = r.Position + (S.auraPrediction and (r.CFrame.LookVector * (S.auraRadius * 0.35)) or Vector3.zero)
-					if not Combat.hitEnemies(c, S.auraRadius, nil, (RT.currentTask == "الماستري") and S.masteryHealthPct or nil) then Combat.click() end
+					if not Combat.hitEnemies(c, S.auraRadius, nil, floor) then Combat.click() end
 				end)
 			elseif S.fastAttack then
 				pcall(function()
@@ -3251,8 +3613,36 @@ task.spawn(function() -- الضرب الخارق المستمر والهالة (
 							if Combat.equipCat({"sword"}) then Combat.buso(); Combat.hitEnemies(r.Position, 95, nil) end
 						end
 					elseif RT.currentTask ~= "خامل" or Combat.nearestEnemy(r.Position, 75) then
-						Combat.equipBest(); Combat.buso()
-						if not Combat.hitEnemies(r.Position, 95) and RT.currentTask ~= "خامل" then Combat.click() end
+						if RT.currentTask == "الأحداث 2026" and RT.lockedGift and not RT.lockedGift:FindFirstChildOfClass("Humanoid") and not Combat.nearestEnemy(r.Position, 75) then
+							return
+						end
+						local mode = (RT.currentTask == "البوسات") and S.bossWeaponMode or S.farmWeaponMode
+						if mode == "فاكهة" then
+							if not RT.modeFinishing then
+								if Combat.equipMelee() then Combat.buso(); Combat.hitEnemies(r.Position, 95, nil, S.masteryHealthPct) end
+							end
+						elseif mode == "فاكهة كلك" then
+							if Combat.equipCat({"blox fruit", "fruit"}) then
+								Combat.buso()
+								if RT.aimLockPos then Combat.aim(RT.aimLockPos) end
+								Combat.hitEnemies(r.Position, 95)
+								Combat.click()
+							end
+						elseif mode == "جن" then
+							if Combat.equipCat({"gun"}) then
+								Combat.buso()
+								if RT.aimLockPos then Combat.aim(RT.aimLockPos) end
+								Combat.click()
+							end
+						elseif mode == "سيوف" then
+							if Combat.equipCat({"sword"}) then
+								Combat.buso()
+								if not Combat.hitEnemies(r.Position, 95) and RT.currentTask ~= "خامل" then Combat.click() end
+							end
+						else
+							Combat.equipForMode("بوكسات"); Combat.buso()
+							if not Combat.hitEnemies(r.Position, 95) and RT.currentTask ~= "خامل" then Combat.click() end
+						end
 					end
 				end)
 			end
@@ -3575,4 +3965,4 @@ task.spawn(function()
 	end
 end)
 
-Util.toast("BF Legend Ultra 10.0", string.format("تم التشغيل ✅ (%s • %d/15 قدرة)", ENV.executorKind, ENV.capCount))
+Util.toast("BF Legend Ultra 11.0", string.format("تم التشغيل ✅ (%s • %d/15 قدرة)", ENV.executorKind, ENV.capCount))
