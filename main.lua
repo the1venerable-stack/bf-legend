@@ -1,16 +1,18 @@
 --[[
-	⚔️ BF LEGEND ULTRA v12.0 — Codex Turbo & Delta Edition (2026)
-	▶ بناء محدّث وعالي الاستقرار بلغة Luau، مخصص لمنفّذَي Codex و Delta (بدون تعليق على الجوال)
-	▶ متوافق مع تحديثات Blox Fruits v31.0.2+ (ديسمبر 2026 — البحر 1/2/3 حتى لفل 3000)
+	⚔️ BF LEGEND ULTRA v13.0 — Codex Turbo & Delta Edition (2026)
+	▶ بناء مطوّر ومخصص لمنفّذَي Codex و Delta بدون تعليق على الجوال
+	▶ متوافق مع تحديثات Blox Fruits v31.0.2+ (البحر 1/2/3 حتى لفل 3000)
 
-	✨ تحديثات v12.0:
-	  • محرك جمع الكاندي والهدايا غير المعلّق (Zero-Freeze): مسح فوري للمجلدات المباشرة + ماسح خلفي
-	    متدرّج (yield كل 250 عنصر كل 3.5 ثوانٍ) بدلاً من مسح 45,000 عنصر كل 0.02 ثانية
-	  • يستهدف الهدايا الشغّالة فقط (لمعان/إضاءة/مؤثرات/تفاعل/دم حي) + قطع الكاندي المباشرة
-	    ويثبّت الموقع لقتل كل البوتات (1 أو 2 أو 3+) مع مهلة 2.0 ثانية قبل الانتقال للهدية التالية
-	  • إصلاح جذري لوضع (فاكهة كلك / M1): دعم LeftClickRemote:FireServer(dir, combo) + RegisterAttack/Hit
-	    + Tool:Activate() + ارتفاع وزاوية قتال مخصّصة للفاكهة (مثل Light و Kitsune و Ice و Gas و Yeti)
-	  • أزرار تشخيص فوري داخل تبويبي (التلفيل) و(الأحداث) + إيقاف سبام VirtualUser على شاشة الجوال
+	✨ تحديثات v13.0:
+	  • إصلاح وضع (فاكهة كلك / M1): تثبيت آمن فوق الوحش (13–18 ستاد بعيداً عن ضربات الأعداء)
+	    مع كاشف هبوط دم فعلي (Auto-Probe): يرسل LeftClickRemote + RegisterAttack/Hit (Head)
+	    + Tool:Activate() + firesignal، وإن لم ينقص الدم خلال 0.45s يفعّل نقر/لمس حقيقي تلقائياً
+	  • نظام هدايا الكاندي الذكي للبحر الأول والثاني والثالث (مطابق لـ v31):
+	    يرصد الصناديق الملوّنة الحقيقية ذات اللمعان/النجوم فقط (بنفسجي/أزرق/أحمر/أبيض)،
+	    ويتعرف على بوتات الهدايا (Present Thief, Boxed Snowman, Evil Elf, Present Goon, Runaway Elf)،
+	    ويستخدم CollectionService + _WorldOrigin + مسحاً خلفياً ذكياً حتى 90,000 عنصر مع yield
+	    + تنقّل تلقائي بين جزر البحر الحالي لتفعيل StreamingEnabled بدون تعليق
+	  • أزرار تشخيص ونسخ فوري (setclipboard) لكل من (فاكهة كلك M1) و(الهدايا/الكاندي)
 --]]
 
 if not game:IsLoaded() then
@@ -104,6 +106,7 @@ do
 	Svc.Light = get("Lighting")
 	Svc.GS = get("GuiService")
 	Svc.CoreGui = get("CoreGui")
+	Svc.CS = get("CollectionService")
 end
 
 local lp = Svc.Players.LocalPlayer
@@ -195,6 +198,7 @@ local S = {
 	-- الأحداث وتحديث 2026 (v31)
 	autoChristmas = false,
 	autoGiftBoxes = false,
+	giftIslandPatrol = true,
 	autoKrampus = false,
 	autoPresentDrop = false,
 	autoSantaDelivery = false,
@@ -357,10 +361,20 @@ local RT = {
 	lockedGiftPos = nil,
 	lockedGiftSince = 0,
 	lockedGiftGraceUntil = 0,
+	giftPatrolIdx = 0,
+	giftPatrolWaitUntil = 0,
 	fruitCombo = 0,
 	lastFruitClick = 0,
+	lastFruitSignal = 0,
 	lastVUClick = 0,
 	lastEquipSwitchAt = 0,
+	fruitProbeMob = nil,
+	fruitProbeHP = 0,
+	fruitProbeSince = 0,
+	fruitLastDmgAt = 0,
+	fruitLastDmgDelta = 0,
+	fruitNeedsTap = false,
+	fruitLastMode = "init",
 	visitedRaidIslands = {},
 	bossSpotCheck = {},
 	questLabelRef = nil,
@@ -399,7 +413,7 @@ function Util.toast(title, text)
 end
 
 if not SEA then
-	Util.toast("BF Legend Ultra 12.0", "يعمل داخل Blox Fruits فقط.")
+	Util.toast("BF Legend Ultra 13.0", "يعمل داخل Blox Fruits فقط.")
 	return
 end
 
@@ -476,8 +490,8 @@ end
 
 -- إدارة ملفات الإعدادات
 local CFG_DIR = "BFLegendUltra"
-local CFG_PATH = CFG_DIR .. "/config_v12.json"
-local CFG_FALLBACK = "BFLegend_Config_v12.json"
+local CFG_PATH = CFG_DIR .. "/config_v13.json"
+local CFG_FALLBACK = "BFLegend_Config_v13.json"
 
 function Util.saveConfig()
 	if not ENV.writefile then return false end
@@ -644,6 +658,45 @@ DB.ExtraIslands = {
 	[3] = {"Tiki Outpost", "Submerged Island", "North Pole", "Christmas Island", "Temple Of Time"},
 }
 
+-- نقاط البحث الذكية عن هدايا الجزر في البحار الثلاثة (من إحداثيات DB.Islands/DB.NPCs المؤكدة)
+DB.GiftPatrol = {
+	[1] = {
+		{name = "Frozen Village", pos = Vector3.new(1347.80, 118, -1319.73)},
+		{name = "North Pole", island = "North Pole"},
+		{name = "Middle Town", pos = Vector3.new(-690.33, 30, 1582.23)},
+		{name = "Pirate Village", pos = Vector3.new(-1181.30, 22, 3803.54)},
+		{name = "Desert", pos = Vector3.new(944.15, 36, 4373.30)},
+		{name = "MarineFord", pos = Vector3.new(-4914.82, 65, 4281.02)},
+		{name = "Jungle", pos = Vector3.new(-1612.79, 52, 149.12)},
+	},
+	[2] = {
+		{name = "Kingdom of Rose (Cafe)", pos = Vector3.new(-380.47, 92, 255.82)},
+		{name = "Kingdom of Rose (Area 2)", pos = Vector3.new(632.70, 88, 918.67)},
+		{name = "North Pole", island = "North Pole"},
+		{name = "Factory / Rose", pos = Vector3.new(424.12, 225, -427.54)},
+		{name = "Green Zone", pos = Vector3.new(-2448.53, 88, -3210.63)},
+		{name = "Hot and Cold", pos = Vector3.new(-6127.65, 35, -5040.28)},
+		{name = "Snow Mountain", pos = Vector3.new(753.14, 420, -5274.61)},
+		{name = "Graveyard", pos = Vector3.new(-5622.03, 505, -781.78)},
+		{name = "Ice Castle", pos = Vector3.new(6148.41, 310, -6741.11)},
+		{name = "Forgotten Island", pos = Vector3.new(-3032.76, 330, -10075.37)},
+	},
+	[3] = {
+		{name = "Port Town", pos = Vector3.new(-290.73, 24, 5343.55)},
+		{name = "North Pole", island = "North Pole"},
+		{name = "Cake Island", pos = Vector3.new(-1884.77, 36, -11666.89)},
+		{name = "Chocolate Island", pos = Vector3.new(231.74, 40, -12199.05)},
+		{name = "Ice Cream Island", pos = Vector3.new(-902.56, 95, -10988.84)},
+		{name = "Peanut Island", pos = Vector3.new(-2062.74, 66, -10232.56)},
+		{name = "Castle On The Sea", pos = Vector3.new(-5074.45, 330, -2991.05)},
+		{name = "Hydra Island", pos = Vector3.new(5228.88, 620, 345.04)},
+		{name = "Great Tree", pos = Vector3.new(2681.27, 1695, -7190.98)},
+		{name = "Floating Turtle", pos = Vector3.new(-12471.16, 390, -7551.67)},
+		{name = "Haunted Castle", pos = Vector3.new(-9515.37, 180, 5786.06)},
+		{name = "Tiki Outpost", pos = Vector3.new(-16220.0, 175, 430.0)},
+	},
+}
+
 DB.Portals = {
 	[1] = {
 		{pos = Vector3.new(61163.85, 11.67, 1819.78), zone = function(p) return p.X > 40000 end},
@@ -799,7 +852,7 @@ DB.Codes = {
 local Net = {Remotes = Svc.RS:WaitForChild("Remotes", 15), atk = nil, hit = nil, commE = nil, lastCheck = 0}
 Net.CommF = Net.Remotes and Net.Remotes:WaitForChild("CommF_", 10)
 if not Net.CommF then
-	Util.toast("BF Legend Ultra 12.0", "تعذر الاتصال بـ CommF_ — أعد الدخول.")
+	Util.toast("BF Legend Ultra 13.0", "تعذر الاتصال بـ CommF_ — أعد الدخول.")
 	return
 end
 
@@ -1192,7 +1245,7 @@ function Nav.serverHop(lowPlayers)
 		end
 		Svc.TP:Teleport(game.PlaceId, lp)
 	end)
-	if not ok then Util.toast("BF Legend Ultra 12.0", "تعذر التبديل: " .. tostring(err)) end
+	if not ok then Util.toast("BF Legend Ultra 13.0", "تعذر التبديل: " .. tostring(err)) end
 end
 
 -- ===================== 7) محرك القتال والمهارات (Codex Aim + Mobile Tap) =====================
@@ -1484,14 +1537,14 @@ function Combat.skill(letter, aimPos)
 	if kc then Combat.pressKey(kc) end
 end
 
--- محرك الضرب الخارق (Multi-Hit حتى 60 هدفاً + حماية دم الماستري)
-function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct)
+-- محرك الضرب الخارق (Multi-Hit حتى 60 هدفاً + حماية دم الماستري + دعم Head)
+function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct, preferHead)
 	local atk, hit = Net.resolve()
-	if not (atk and hit) then return false end
+	if not (atk and hit) then return false, false end
 	local interval = math.max(0.01, S.fastDelay or 0.015)
-	if os.clock() - Combat.lastHit < interval then return true end
+	if os.clock() - Combat.lastHit < interval then return true, false end
 	local r = Util.root()
-	if not r or not folder then return false end
+	if not r or not folder then return false, false end
 	local center = centerPos or r.Position
 	local rad = radius or 95
 	local hits, primary, closest = {}, nil, math.huge
@@ -1499,7 +1552,7 @@ function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct)
 	for _, m in ipairs(folder:GetChildren()) do
 		if m:IsA("Model") and (not lowPre or m.Name:lower():find(lowPre, 1, true)) then
 			local h = m:FindFirstChildOfClass("Humanoid")
-			local part = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Head") or m:FindFirstChildWhichIsA("BasePart", true)
+			local part = (preferHead and m:FindFirstChild("Head")) or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Head") or m:FindFirstChildWhichIsA("BasePart", true)
 			if part and (not h or h.Health > 0) then
 				local allow = true
 				if minHpFloorPct and h and h.MaxHealth > 0 and (h.Health / h.MaxHealth * 100) <= minHpFloorPct then
@@ -1522,13 +1575,13 @@ function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct)
 			atk:FireServer(0)
 			hit:FireServer(primary, hits)
 		end)
-		return ok
+		return ok, ok
 	end
-	return false
+	return false, false
 end
 
-function Combat.hitEnemies(center, rad, pre, floorPct)
-	return Combat.hitFolder(Util.enemies(), center, rad, pre, floorPct)
+function Combat.hitEnemies(center, rad, pre, floorPct, preferHead)
+	return Combat.hitFolder(Util.enemies(), center, rad, pre, floorPct, preferHead)
 end
 
 function Combat.hitSea(center, rad)
@@ -1644,38 +1697,83 @@ end
 function Combat.offset(mode)
 	local h = S.farmHeight or 14
 	if mode == "فاكهة كلك" then
-		-- مسافة وزاوية مناسبة لضربات M1 للفاكهة (Light / Kitsune / Ice وغيرها)
-		return Vector3.new(0, math.min(h, 7), 4)
+		-- ارتفاع آمن فوق مدى ضربات الأعداء مع إزاحة أفقية بسيطة لثبات اتجاه lookAt والتصويب
+		return Vector3.new(0, math.max(13, math.min(h, 18)), 2)
 	end
 	if mode == "جن" then
-		return Vector3.new(0, math.min(h, 8), 8)
+		return Vector3.new(0, math.max(12, math.min(h, 16)), 8)
 	end
 	if S.farmMode == "تحت الوحش" then return Vector3.new(0, -h, 0) end
 	if S.farmMode == "خلف الوحش" then return Vector3.new(0, 4, h) end
 	return Vector3.new(0, h, 0)
 end
 
-function Combat.fruitClick(targetPos, nameFilter, giftInst, giftPart)
+function Combat.safeTapWorld(targetPos)
+	if Svc.UIS:GetFocusedTextBox() then return end
+	pcall(function()
+		local cam = Svc.WS.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local tx, ty = vp.X * 0.5, vp.Y * 0.42
+		if cam and targetPos then
+			local sp, onScr = cam:WorldToViewportPoint(targetPos)
+			if onScr then
+				tx = math.clamp(sp.X, vp.X * 0.25, vp.X * 0.72)
+				ty = math.clamp(sp.Y, vp.Y * 0.18, vp.Y * 0.65)
+			end
+		end
+		local inset = Svc.GS:GetGuiInset()
+		local sy = ty + inset.Y
+		Svc.VIM:SendMouseButtonEvent(tx, sy, 0, true, game, 1)
+		task.wait(0.025)
+		Svc.VIM:SendMouseButtonEvent(tx, sy, 0, false, game, 1)
+		Svc.VU:CaptureController()
+		Svc.VU:ClickButton1(Vector2.new(tx, ty))
+	end)
+end
+
+function Combat.fruitClick(targetPos, nameFilter, giftInst, giftPart, targetMob)
 	local r = Util.root()
 	if not r then return false end
 	local tool = Combat.equipFruit()
-	if not tool then return false end
+	if not tool then RT.fruitLastMode = "no_fruit_tool"; return false end
 	if targetPos then Combat.aim(targetPos) end
-	if os.clock() - (RT.lastEquipSwitchAt or 0) < 0.06 then
+	if os.clock() - (RT.lastEquipSwitchAt or 0) < 0.05 then
 		return true
 	end
+	local now = os.clock()
 	local aimP = targetPos or RT.aimLockPos or (r.Position + r.CFrame.LookVector * 14)
 	local delta = aimP - r.Position
 	local dir = (delta.Magnitude > 0.05) and delta.Unit or r.CFrame.LookVector
 
+	-- مراقبة نزول دم الهدف فعلياً لتحديد إن كانت الضربة تُسجَّل عبر الريموت أم تحتاج لمس/نقر فعلي
+	if targetMob and targetMob.Parent then
+		local mh = targetMob:FindFirstChildOfClass("Humanoid")
+		if mh and mh.Health > 0 then
+			if RT.fruitProbeMob ~= targetMob then
+				RT.fruitProbeMob = targetMob
+				RT.fruitProbeHP = mh.Health
+				RT.fruitProbeSince = now
+			elseif mh.Health < RT.fruitProbeHP - 0.1 then
+				RT.fruitLastDmgDelta = RT.fruitProbeHP - mh.Health
+				RT.fruitProbeHP = mh.Health
+				RT.fruitProbeSince = now
+				RT.fruitLastDmgAt = now
+				RT.fruitNeedsTap = false
+			elseif now - RT.fruitProbeSince >= 0.45 then
+				RT.fruitNeedsTap = true
+			end
+		end
+	end
+
+	-- 1) RegisterAttack + RegisterHit (باستخدام Head أولاً للفواكه مثل Light و Ice و Buddha)
 	local hitOk = false
 	if not S.safeMode then
 		if giftInst and giftPart then
 			local atk, hit = Net.resolve()
 			if atk and hit then
 				local interval = math.max(0.015, S.fastDelay or 0.015)
-				if os.clock() - Combat.lastHit >= interval then
-					Combat.lastHit = os.clock()
+				if now - Combat.lastHit >= interval then
+					Combat.lastHit = now
 					hitOk = pcall(function()
 						atk:FireServer(0)
 						hit:FireServer(giftPart, {{giftInst, giftPart}})
@@ -1685,27 +1783,42 @@ function Combat.fruitClick(targetPos, nameFilter, giftInst, giftPart)
 				end
 			end
 		else
-			hitOk = Combat.hitEnemies(aimP, 95, nameFilter)
+			hitOk = Combat.hitEnemies(aimP, 95, nameFilter, nil, true)
 		end
 	end
 
+	-- 2) LeftClickRemote (للفواكه التي تملك M1 ريموت مثل Light/Kitsune/Gas/Yeti/Ice)
 	local lcr = Combat.getFruitM1Remote(tool)
-	local now = os.clock()
-	local m1Gap = math.max(0.09, S.fastDelay or 0.015)
+	local m1Gap = math.max(0.10, S.fastDelay or 0.015)
 	if now - (RT.lastFruitClick or 0) >= m1Gap then
 		RT.lastFruitClick = now
 		RT.fruitCombo = (RT.fruitCombo % 4) + 1
 		if lcr then
+			RT.fruitLastMode = "LCR+RH"
 			pcall(function() lcr:FireServer(dir, RT.fruitCombo) end)
+		elseif hitOk then
+			RT.fruitLastMode = "RH+ACT"
+		else
+			RT.fruitLastMode = "ACT+TAP"
 		end
 		pcall(function() tool:Activate() end)
-		-- بديل نقر خفيف فقط إذا لم يتوفر LeftClickRemote ولم ينجح RegisterHit (لتفادي تعليق لمس الجوال)
-		if (not lcr and not hitOk) and now - (RT.lastVUClick or 0) >= 0.25 then
-			RT.lastVUClick = now
-			Combat.click()
-		end
 	end
-	return (lcr ~= nil) or hitOk
+
+	-- 3) firesignal(tool.Activated) للأدوات المربوطة بحدث Activated على الجوال
+	if ENV.firesignal and now - (RT.lastFruitSignal or 0) >= 0.14 then
+		RT.lastFruitSignal = now
+		pcall(function()
+			if tool.Activated then ENV.firesignal(tool.Activated) end
+		end)
+	end
+
+	-- 4) بديل النقر/اللمس الحقيقي تلقائياً إذا لم ينقص دم الهدف خلال 0.45s أو عند غياب الريموت
+	if (RT.fruitNeedsTap or (not lcr and not hitOk) or (giftInst ~= nil)) and now - (RT.lastVUClick or 0) >= 0.22 then
+		RT.lastVUClick = now
+		if RT.fruitNeedsTap then RT.fruitLastMode = (lcr and "LCR+TAP" or "RH+TAP") end
+		Combat.safeTapWorld(aimP)
+	end
+	return (lcr ~= nil) or hitOk or RT.fruitNeedsTap
 end
 
 function Combat.equipForMode(mode)
@@ -1726,7 +1839,7 @@ function Combat.equipForMode(mode)
 	end
 end
 
-function Combat.applyAttackForMode(targetPos, mode, hpPct, nameFilter)
+function Combat.applyAttackForMode(targetPos, mode, hpPct, nameFilter, targetMob)
 	local m = mode or "بوكسات"
 	RT.activeCombatMode = m
 	Combat.buso()
@@ -1739,7 +1852,7 @@ function Combat.applyAttackForMode(targetPos, mode, hpPct, nameFilter)
 		end
 	elseif m == "فاكهة كلك" then
 		RT.modeFinishing = false
-		Combat.fruitClick(targetPos, nameFilter)
+		Combat.fruitClick(targetPos, nameFilter, nil, nil, targetMob)
 	elseif m == "جن" then
 		RT.modeFinishing = false
 		Combat.equipCat({"gun"})
@@ -1774,7 +1887,7 @@ function Combat.applyAttackForMode(targetPos, mode, hpPct, nameFilter)
 				if S.masteryV then Combat.skill("V", targetPos) end
 				if S.masteryF then Combat.skill("F", targetPos) end
 			end
-			Combat.fruitClick(targetPos, nameFilter)
+			Combat.fruitClick(targetPos, nameFilter, nil, nil, targetMob)
 		end
 	else
 		RT.modeFinishing = false
@@ -1813,31 +1926,33 @@ function Combat.attackMob(mob, customY, stopCheck, modeOverride)
 	RT.aimLockPos = cHrp.Position
 	RT.isHover = true
 	local pct = ch.MaxHealth > 0 and (ch.Health / ch.MaxHealth * 100) or 100
-	Combat.applyAttackForMode(cHrp.Position, mode, pct, S.hitAllMobs and nil or mob.Name)
+	Combat.applyAttackForMode(cHrp.Position, mode, pct, S.hitAllMobs and nil or mob.Name, mob)
 end
 
--- الهجوم على صندوق هدية شغّال (غير Humanoid أو Humanoid)
+-- الهجوم على صندوق هدية شغّال عن قرب (مطابق لهدايا الجزر الملوّنة ذات النجوم)
 function Combat.attackGiftTarget(giftInst, giftPart, stopCheck)
 	if not giftInst or not giftInst.Parent or not giftPart or not giftPart.Parent then return false end
 	local r = Util.root()
 	if not r then return false end
 	local mode = S.farmWeaponMode or "بوكسات"
 	if mode == "فاكهة" then mode = "فاكهة كلك" end
-	local off = Combat.offset(mode)
+	local off = Vector3.new(0, 3.5, 2)
 	local tPos = giftPart.Position + off
-	if (r.Position - tPos).Magnitude > 24 then
+	if (r.Position - tPos).Magnitude > 14 then
 		RT.isHover = false
 		Nav.goTo(tPos, S.tweenSpeed, function()
 			if stopCheck and stopCheck() then return true end
 			if not giftInst.Parent or not giftPart.Parent then return true end
 			local nr = Util.root()
-			return nr and (nr.Position - (giftPart.Position + off)).Magnitude <= 20
+			return nr and (nr.Position - tPos).Magnitude <= 10
 		end)
 		if stopCheck and stopCheck() then Nav.stopHover(); return false end
 		if not giftInst.Parent or not giftPart.Parent then return false end
 	end
-	RT.hoverPos = giftPart.Position + off
+	RT.hoverPos = tPos
 	RT.lookTarget = giftPart.Position
+	RT.aimLockPos = giftPart.Position
+	RT.isHover = true
 	RT.aimLockPos = giftPart.Position
 	RT.isHover = true
 	Combat.buso()
@@ -2215,27 +2330,77 @@ local function isGiftInactiveState(inst)
 	return false
 end
 
+local function isGiftEventMobName(name)
+	local nl = name:lower()
+	return nl:find("present thief", 1, true)
+		or nl:find("boxed snowman", 1, true)
+		or nl:find("evil elf", 1, true)
+		or nl:find("present goon", 1, true)
+		or nl:find("runaway elf", 1, true)
+		or nl:find("krampus", 1, true)
+		or nl:find("nutcracker", 1, true)
+		or nl:find("gingerbread", 1, true)
+		or nl:find("grinch", 1, true)
+		or (nl:find("elf", 1, true) and not nl:find("tree elf", 1, true))
+end
+
 local function isGiftName(name)
 	local nl = name:lower()
 	if nl:find("tree", 1, true) or nl:find("decor", 1, true) or nl:find("sign", 1, true)
 		or nl:find("npc", 1, true) or nl:find("shop", 1, true) or nl:find("stand", 1, true)
 		or nl:find("spawn", 1, true) or nl:find("folder", 1, true) or nl:find("island", 1, true)
-		or nl:find("zone", 1, true) or nl:find("area", 1, true) then
+		or nl:find("zone", 1, true) or nl:find("area", 1, true) or nl:find("thief", 1, true)
+		or nl:find("goon", 1, true) or nl:find("snowman", 1, true) or nl:find("elf", 1, true) then
 		return false
 	end
 	return nl:find("gift", 1, true) or nl:find("present", 1, true)
-		or nl:find("christmas box", 1, true) or nl:find("candy box", 1, true)
+		or nl:find("xmas", 1, true) or nl:find("christmas", 1, true)
+		or nl:find("holiday", 1, true) or nl:find("wrapped", 1, true)
+		or nl:find("candybox", 1, true) or nl:find("candy box", 1, true)
+		or nl:find("ornament", 1, true) or nl:find("stocking", 1, true)
+		or nl:find("rewardbox", 1, true) or nl:find("reward box", 1, true)
+		or nl:find("santabox", 1, true) or nl:find("elfbox", 1, true)
+end
+
+local function isGenericBoxName(name)
+	local nl = name:lower()
+	if nl:find("hitbox", 1, true) or nl:find("skybox", 1, true) or nl:find("dialog", 1, true)
+		or nl:find("textbox", 1, true) or nl:find("checkbox", 1, true) or nl:find("wall", 1, true)
+		or nl:find("floor", 1, true) or nl:find("roof", 1, true) or nl:find("door", 1, true)
+		or nl:find("shop", 1, true) or nl:find("quest", 1, true) or nl:find("ammo", 1, true)
+		or nl:find("sign", 1, true) or nl:find("decor", 1, true) or nl:find("tree", 1, true) then
+		return false
+	end
+	return nl == "box" or nl == "package" or nl == "drop" or nl:find("giftbox", 1, true)
+		or nl:find("lootbox", 1, true) or nl:find("mysterybox", 1, true) or nl:find("crate", 1, true)
+end
+
+local function isGiftSizeValid(inst, part)
+	if not part or not part:IsA("BasePart") then return false end
+	if inst:IsA("Model") then
+		local ok, _, sz = pcall(function() return inst:GetBoundingBox() end)
+		if ok and sz then
+			local maxD = math.max(sz.X, sz.Y, sz.Z)
+			if maxD < 0.8 or maxD > 22 then return false end
+		end
+	else
+		local sz = part.Size
+		local maxD = math.max(sz.X, sz.Y, sz.Z)
+		if maxD < 0.8 or maxD > 20 then return false end
+	end
+	return true
 end
 
 local function isGiftContainer(inst)
 	if inst:IsA("Folder") then return true end
 	local nl = inst.Name:lower()
-	if nl == "gifts" or nl == "presents" or nl == "giftboxes" or nl == "presentboxes" or nl == "giftdrop" or nl == "presentdrop" then
+	if nl == "gifts" or nl == "presents" or nl == "giftboxes" or nl == "presentboxes"
+		or nl == "giftdrop" or nl == "presentdrop" or nl == "holidayboxes" or nl == "christmasgifts" then
 		return true
 	end
 	local matchChildren = 0
 	for _, ch in ipairs(inst:GetChildren()) do
-		if ch:IsA("Model") and isGiftName(ch.Name) then
+		if ch:IsA("Model") and (isGiftName(ch.Name) or isGenericBoxName(ch.Name)) then
 			matchChildren = matchChildren + 1
 			if matchChildren >= 2 then return true end
 		end
@@ -2282,7 +2447,13 @@ end
 
 local DIRECT_GIFT_FOLDERS = {
 	"PresentSpawnLocations", "PresentDrop", "Presents", "Gifts",
-	"GiftBoxes", "ChristmasGifts", "HolidayGifts", "Ornaments", "Stockings",
+	"GiftBoxes", "ChristmasGifts", "HolidayGifts", "HolidayBoxes",
+	"EventObjects", "WorldEvents", "SpawnedGifts", "Ornaments", "Stockings",
+}
+local GIFT_TAGS = {
+	"Gift", "Present", "GiftBox", "ChristmasGift", "HolidayGift",
+	"CandyGift", "CandyBox", "EventGift", "XmasGift", "HolidayBox",
+	"SparkleGift", "BreakableGift", "WrappedGift",
 }
 local DIRECT_CANDY_FOLDERS = {
 	"ObtainableCandy", "Candy", "CandyDrops", "Candies",
@@ -2291,16 +2462,20 @@ local DIRECT_EVENT_ISLANDS = {
 	"North Pole", "Christmas Island", "Winter Island", "Santa Island",
 }
 
-local function evaluateGiftInst(ch, out, seenSet)
+local function evaluateGiftInst(ch, out, seenSet, allowGeneric)
 	if not ch or not ch.Parent or seenSet[ch] then return false end
-	if not isGiftName(ch.Name) then return false end
+	local nm = ch.Name
+	local isNamed = isGiftName(nm)
+	if not isNamed and not (allowGeneric and isGenericBoxName(nm)) then return false end
 	if isGiftContainer(ch) then return false end
 	if ch:IsA("BasePart") and ch.Parent and ch.Parent:IsA("Model")
-		and isGiftName(ch.Parent.Name) and not isGiftContainer(ch.Parent) then
+		and (isGiftName(ch.Parent.Name) or isGenericBoxName(ch.Parent.Name))
+		and not isGiftContainer(ch.Parent) then
 		return false
 	end
 	local p = ch:IsA("BasePart") and ch or (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChildWhichIsA("BasePart", true))
 	if not (p and p:IsA("BasePart") and World.hasActiveGiftSignal(ch, p)) then return false end
+	if not ch:FindFirstChildOfClass("Humanoid") and not isGiftSizeValid(ch, p) then return false end
 	seenSet[ch] = true
 	out[#out + 1] = {inst = ch, part = p, isMob = (ch:FindFirstChildOfClass("Humanoid") ~= nil)}
 	return true
@@ -2355,13 +2530,51 @@ function World.scanFastGiftSources(ignoreCache)
 	if ef then
 		for _, m in ipairs(ef:GetChildren()) do
 			if m:IsA("Model") and isGiftName(m.Name) then
-				evaluateGiftInst(m, gifts, seenG)
+				evaluateGiftInst(m, gifts, seenG, true)
+			end
+		end
+	end
+	if Svc.CS then
+		for _, tag in ipairs(GIFT_TAGS) do
+			local okT, list = pcall(function() return Svc.CS:GetTagged(tag) end)
+			if okT and type(list) == "table" then
+				for _, inst in ipairs(list) do
+					if inst and inst:IsDescendantOf(Svc.WS) and not seenG[inst] then
+						local p = inst:IsA("BasePart") and inst or (inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true))
+						if p and World.hasActiveGiftSignal(inst, p) then
+							seenG[inst] = true
+							gifts[#gifts + 1] = {inst = inst, part = p, isMob = (inst:FindFirstChildOfClass("Humanoid") ~= nil)}
+						end
+					end
+				end
 			end
 		end
 	end
 	for _, fn in ipairs(DIRECT_GIFT_FOLDERS) do
 		local f = Svc.WS:FindFirstChild(fn)
 		if f then scanShallowFolder(f, 2, gifts, candies, seenG, seenC) end
+	end
+	local wo = Svc.WS:FindFirstChild("_WorldOrigin")
+	if wo then
+		for _, ch in ipairs(wo:GetChildren()) do
+			local cn = ch.Name
+			if cn ~= "Locations" and cn ~= "PlayerSpawns" and cn ~= "Foam" then
+				if isGiftName(cn) or isGenericBoxName(cn) then
+					evaluateGiftInst(ch, gifts, seenG, true)
+				elseif ch:IsA("Folder") and (cn:lower():find("gift", 1, true) or cn:lower():find("present", 1, true) or cn:lower():find("holiday", 1, true) or cn:lower():find("xmas", 1, true)) then
+					scanShallowFolder(ch, 2, gifts, candies, seenG, seenC)
+				end
+			end
+		end
+	end
+	for _, ch in ipairs(Svc.WS:GetChildren()) do
+		if ch:IsA("Model") or ch:IsA("BasePart") then
+			if isGiftName(ch.Name) or isGenericBoxName(ch.Name) then
+				evaluateGiftInst(ch, gifts, seenG, true)
+			elseif isCandyName(ch.Name) then
+				evaluateCandyInst(ch, candies, seenC)
+			end
+		end
 	end
 	for _, fn in ipairs(DIRECT_CANDY_FOLDERS) do
 		local f = Svc.WS:FindFirstChild(fn)
@@ -2382,7 +2595,63 @@ function World.scanFastGiftSources(ignoreCache)
 	return gifts, candies
 end
 
--- ماسح خلفي متدرّج لا يجمّد الهاتف (yield كل 250 عنصر، بحد أقصى مرة كل 3.5 ثوانٍ)
+function World.findGiftEventMob(maxDist)
+	local ef = Util.enemies()
+	local r = Util.root()
+	if not ef or not r then return nil end
+	local best, bd = nil, maxDist or 12000
+	for _, m in ipairs(ef:GetChildren()) do
+		if m:IsA("Model") and isGiftEventMobName(m.Name) then
+			local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
+			if h and h.Health > 0 and hrp then
+				local d = (hrp.Position - r.Position).Magnitude
+				if d < bd then bd = d; best = m end
+			end
+		end
+	end
+	return best
+end
+
+function World.dumpGiftDiagnostics()
+	local r = Util.root()
+	local out = {string.format("SEA=%d PlaceId=%d Pos=%s", SEA, game.PlaceId, r and string.format("%.0f,%.0f,%.0f", r.Position.X, r.Position.Y, r.Position.Z) or "?")}
+	local ef = Util.enemies()
+	local mobHits = {}
+	if ef then
+		for _, m in ipairs(ef:GetChildren()) do
+			if m:IsA("Model") and (isGiftEventMobName(m.Name) or isGiftName(m.Name)) then
+				mobHits[#mobHits + 1] = m.Name
+			end
+		end
+	end
+	out[#out + 1] = "EventMobs(" .. #mobHits .. "): " .. table.concat(mobHits, ", ")
+	local fg, fc = World.scanFastGiftSources(true)
+	out[#out + 1] = string.format("FastGifts=%d CachedGifts=%d Candies=%d", #fg, #RT.giftCandidates, math.max(#fc, #RT.candyCandidates))
+	if r then
+		local near, checked = {}, 0
+		for _, d in ipairs(Svc.WS:GetDescendants()) do
+			checked = checked + 1
+			if checked > 25000 or #near >= 10 then break end
+			if (d:IsA("Sparkles") and d.Enabled) or (d:IsA("ParticleEmitter") and d.Enabled) or (d:IsA("Highlight") and d.Enabled) then
+				local par = d.Parent
+				if par and par:IsA("BasePart") and (par.Position - r.Position).Magnitude <= 350 then
+					local mdl = (par.Parent and par.Parent:IsA("Model") and par.Parent ~= Svc.WS and par.Parent.Name ~= "Map") and par.Parent or par
+					local pnm = mdl.Parent and mdl.Parent.Name or "?"
+					local sz = par.Size
+					if math.max(sz.X, sz.Y, sz.Z) <= 20 and mdl.Name ~= lp.Name then
+						near[#near + 1] = string.format("%s/%s(%s %.1fx%.1f %s)", pnm, mdl.Name, mdl.ClassName, sz.X, sz.Y, d.ClassName)
+					end
+				end
+			end
+		end
+		out[#out + 1] = "NearSparkle(" .. #near .. "): " .. table.concat(near, " | ")
+	end
+	local txt = table.concat(out, "\n")
+	if ENV.setclipboard then pcall(ENV.setclipboard, txt) end
+	return txt, #fg + #RT.giftCandidates, math.max(#fc, #RT.candyCandidates), #mobHits
+end
+
+-- ماسح خلفي متدرّج ذكي يغطي البحر 1/2/3 بدون تجميد الهاتف (yield كل 300 عنصر، حتى 90,000 عنصر)
 function World.startGiftScanIfNeeded(force)
 	if RT.giftScanRunning then return end
 	if not force and os.clock() - (RT.lastGiftScan or 0) < 3.5 then return end
@@ -2390,7 +2659,7 @@ function World.startGiftScanIfNeeded(force)
 	RT.lastGiftScan = os.clock()
 	task.spawn(function()
 		local ok, err = pcall(function()
-			local gifts, candies = World.scanFastGiftSources()
+			local gifts, candies = World.scanFastGiftSources(true)
 			local seenG, seenC = {}, {}
 			for _, g in ipairs(gifts) do seenG[g.inst] = true end
 			for _, c in ipairs(candies) do seenC[c.inst] = true end
@@ -2401,33 +2670,38 @@ function World.startGiftScanIfNeeded(force)
 			local mp = Svc.WS:FindFirstChild("Map")
 			local roots = {}
 			if mp then roots[#roots + 1] = mp end
+			local wo = Svc.WS:FindFirstChild("_WorldOrigin")
+			if wo then roots[#roots + 1] = wo end
 			roots[#roots + 1] = Svc.WS
 
 			local scanned, aborted = 0, false
 			for rIdx, rf in ipairs(roots) do
 				if aborted or RT.stopped or (not force and not (S.autoGiftBoxes or S.autoChristmas or S.espGifts)) then break end
 				local q, head = {rf}, 1
-				while head <= #q and scanned < 20000 and not aborted do
+				while head <= #q and scanned < 90000 and not aborted do
 					if RT.stopped then aborted = true; break end
 					local cur = q[head]; head = head + 1
 					for _, ch in ipairs(cur:GetChildren()) do
 						scanned = scanned + 1
-						if scanned % 250 == 0 then
+						if scanned % 300 == 0 then
 							task.wait()
 							if RT.stopped or (not force and not (S.autoGiftBoxes or S.autoChristmas or S.espGifts)) then
 								aborted = true; break
 							end
 						end
 						local nm = ch.Name
+						local nl = nm:lower()
 						local skip = (ch == ef) or (ch == cam) or (ch == myChar)
 							or (nm == "Characters") or (nm == "BFL_ESP") or (nm == "Terrain")
-							or (nm == "Effects") or (nm == "Boats") or (nm == "NPCs")
-							or (nm == "_WorldOrigin") or ch:IsA("Tool")
-							or (rIdx > 1 and mp and ch == mp)
+							or (nm == "Boats") or (nm == "NPCs") or (nm == "Locations")
+							or (nm == "PlayerSpawns") or (nm == "Foam") or (nm == "Debris")
+							or (nl == "trees") or (nl == "rocks") or (nl == "grass") or (nl == "roads")
+							or ch:IsA("Tool")
+							or (rf == Svc.WS and ((mp and ch == mp) or (wo and ch == wo)))
 						if not skip then
 							if ch:IsA("Model") or ch:IsA("BasePart") then
-								if isGiftName(nm) then
-									evaluateGiftInst(ch, gifts, seenG)
+								if isGiftName(nm) or isGenericBoxName(nm) then
+									evaluateGiftInst(ch, gifts, seenG, true)
 								elseif isCandyName(nm) then
 									evaluateCandyInst(ch, candies, seenC)
 								end
@@ -3035,7 +3309,13 @@ do -- التلفيل
 		if not ft then Util.toast("فحص الفاكهة", "لم يُعثر على فاكهة في الحقيبة أو اليد"); return end
 		local lcr = Combat.getFruitM1Remote(ft)
 		local ct = Combat.toolCat(ft)
-		Util.toast("فحص الفاكهة", string.format("%s | نوع: %s | M1Remote: %s", ft.Name, ct ~= "" and ct or "غير محدد", lcr and ("✅ " .. lcr.Name) or "❌ (سيُستخدم RegisterHit/Activate)"))
+		local rems = {}
+		for _, d in ipairs(ft:GetDescendants()) do
+			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then rems[#rems + 1] = d.Name end
+		end
+		local txt = string.format("%s | ToolTip: %s | M1: %s | Remotes: [%s] | Mode: %s | ΔHP: %.1f", ft.Name, ct ~= "" and ct or "nil", lcr and lcr.Name or "none", table.concat(rems, ","), tostring(RT.fruitLastMode), RT.fruitLastDmgDelta or 0)
+		if ENV.setclipboard then pcall(ENV.setclipboard, txt) end
+		Util.toast("فحص الفاكهة (نُسخ)", txt)
 	end)
 	UI.toggle(t, "تجهيز أفضل سلاح تلقائياً", S.autoEquip, function(v) S.autoEquip = v end, "autoEquip")
 	UIx.weaponDrop = UI.dropdown(t, "سلاح مخصص (مع وضع بوكسات)", {"auto"}, "auto", function(v) S.weapon = v end, "weapon")
@@ -3167,19 +3447,20 @@ do -- الأحداث وتحديث 2026
 	UI.toggle(t, "جمع الهدايا الشغّالة فقط (لمعان + قتل البوتات حولها)", S.autoGiftBoxes, function(v)
 		S.autoGiftBoxes = v
 		if v then
+			RT.giftPatrolIdx, RT.giftPatrolWaitUntil = 0, 0
 			World.startGiftScanIfNeeded(true)
 		else
 			RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
+			RT.giftPatrolWaitUntil = 0
 			RT.giftStatusText = ""
 			World.stopFarmState()
 		end
 	end, "autoGiftBoxes")
-	UI.button(t, "فحص الهدايا/الكاندي حولي الآن", function()
+	UI.toggle(t, "تنقّل ذكي بين جزر البحر الحالي (البحر 1/2/3)", S.giftIslandPatrol, function(v) S.giftIslandPatrol = v end, "giftIslandPatrol")
+	UI.button(t, "فحص الهدايا/الكاندي حولي + نسخ التقرير", function()
 		World.startGiftScanIfNeeded(true)
-		local fg, fc = World.scanFastGiftSources(true)
-		local gc = math.max(#fg, #RT.giftCandidates)
-		local cc = math.max(#fc, #RT.candyCandidates)
-		Util.toast("فحص الهدايا", string.format("هدايا شغّالة: %d | كاندي: %d | حالة: %s", gc, cc, RT.giftStatusText ~= "" and RT.giftStatusText or (RT.giftScanRunning and "جارٍ الفحص..." or "جاهز")))
+		local _, gc, cc, mc = World.dumpGiftDiagnostics()
+		Util.toast("تشخيص الهدايا (نُسخ)", string.format("هدايا: %d | بوتات هدايا: %d | كاندي: %d | البحر %d", gc, mc, cc, SEA))
 	end)
 	UI.toggle(t, "توصيل هدايا سانتا", S.autoSantaDelivery, function(v) S.autoSantaDelivery = v end, "autoSantaDelivery")
 	UI.toggle(t, "بوس كرامبوس (Krampus)", S.autoKrampus, function(v) S.autoKrampus = v; if not v then World.stopFarmState() end end, "autoKrampus")
@@ -3585,9 +3866,9 @@ local TASKS = {
 		end
 		if S.autoGiftBoxes or S.autoChristmas then
 			local stopFn = function() return not (S.autoGiftBoxes or S.autoChristmas) end
-			-- 1) إذا قُفلنا على هدية، اقتل كل البوتات (1 أو 2 أو 3+) التي طلعت حولها أولاً ولا تتركها أبداً
+			-- 1) إذا قُفلنا على هدية، اقتل كل البوتات (Present Thief / Boxed Snowman / Evil Elf / Present Goon / Runaway Elf) حولها أولاً
 			if RT.lockedGiftPos then
-				local guard = World.findGiftGuardMob(RT.lockedGiftPos, 175)
+				local guard = World.findGiftGuardMob(RT.lockedGiftPos, 190)
 				if guard then
 					RT.lockedGiftSince = os.clock()
 					RT.lockedGiftGraceUntil = 0
@@ -3604,7 +3885,7 @@ local TASKS = {
 					if gp and World.hasActiveGiftSignal(g, gp) then
 						RT.lockedGiftPos = gp.Position
 						RT.lockedGiftGraceUntil = 0
-						RT.giftStatusText = "هجوم على الهدية: " .. g.Name
+						RT.giftStatusText = "كسر الهدية: " .. g.Name
 						local gh = g:FindFirstChildOfClass("Humanoid")
 						if gh and gh.Health > 0 then
 							Combat.attackMob(g, nil, stopFn, S.farmWeaponMode)
@@ -3614,19 +3895,35 @@ local TASKS = {
 						return true
 					end
 				end
-				-- مهلة انتظار قصيرة لظهور البوتات التي ترسبن بعد فتح/تدمير الهدية مباشرة
+				-- مهلة انتظار لظهور البوتات التي ترسبن بعد فتح/تدمير الهدية مباشرة
 				if RT.lockedGiftGraceUntil == 0 then
-					RT.lockedGiftGraceUntil = os.clock() + 2.0
+					RT.lockedGiftGraceUntil = os.clock() + 2.5
 					RT.giftStatusText = "انتظار بوتات الهدية..."
 					return true
 				elseif os.clock() < RT.lockedGiftGraceUntil then
 					return true
 				end
-				if g then RT.visitedGifts[g] = os.clock() + 10 end
+				if g then RT.visitedGifts[g] = os.clock() + 12 end
 				RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
 			end
 
-			-- 3) البحث الخفيف غير المعلّق عن هدية شغّالة (مباشرة + كاش خلفي)
+			-- 2.5) أي بوت من بوتات الهدايا (Present Thief / Boxed Snowman / Evil Elf / Present Goon / Runaway Elf) ظاهر في Enemies
+			local em = World.findGiftEventMob(12000)
+			if em then
+				local ehrp = em:FindFirstChild("HumanoidRootPart")
+				if ehrp then
+					RT.lockedGift = nil
+					RT.lockedGiftPos = ehrp.Position
+					RT.lockedGiftSince = os.clock()
+					RT.lockedGiftGraceUntil = 0
+					RT.giftStatusText = "مطاردة: " .. em.Name
+					Combat.bring(ehrp.Position, nil, S.bringRadius)
+					Combat.attackMob(em, nil, stopFn, S.farmWeaponMode)
+					return true
+				end
+			end
+
+			-- 3) البحث الخفيف غير المعلّق عن هدية شغّالة (مباشرة + CollectionService + كاش خلفي)
 			local gi, gp, isMob = World.findActiveGift(12000)
 			if gi and gp then
 				RT.lockedGift = gi
@@ -3653,7 +3950,28 @@ local TASKS = {
 				RT.visitedGifts[ci] = os.clock() + 8
 				return true
 			end
-			RT.giftStatusText = RT.giftScanRunning and "فحص خفيف في الخلفية..." or "لا هدية شغّالة حالياً"
+
+			-- 5) التنقّل الذكي بين جزر البحر الحالي (البحر 1 / 2 / 3) لتفعيل StreamingEnabled وإيجاد الهدايا الملوّنة
+			local patrol = S.giftIslandPatrol and DB.GiftPatrol[SEA]
+			if patrol and #patrol > 0 then
+				World.startGiftScanIfNeeded(false)
+				if os.clock() < (RT.giftPatrolWaitUntil or 0) then
+					return true
+				end
+				RT.giftPatrolIdx = (RT.giftPatrolIdx % #patrol) + 1
+				local stopPt = patrol[RT.giftPatrolIdx]
+				local targetPos = stopPt.pos or (stopPt.island and Nav.islandPos(stopPt.island))
+				if targetPos then
+					RT.giftStatusText = string.format("بحث (بحر %d): %s", SEA, stopPt.name)
+					Nav.goTo(targetPos, S.tweenSpeed, function()
+						return stopFn() or World.findGiftEventMob(12000) ~= nil or World.findActiveGift(12000) ~= nil
+					end)
+					RT.giftPatrolWaitUntil = os.clock() + 2.2
+					World.startGiftScanIfNeeded(true)
+					return true
+				end
+			end
+			RT.giftStatusText = RT.giftScanRunning and "فحص خفيف في الخلفية..." or ("بانتظار هدية شغّالة (بحر " .. SEA .. ")")
 		end
 		if S.autoPresentDrop then
 			local xp = Nav.islandPos("North Pole") or Nav.islandPos("Christmas Island")
@@ -4349,4 +4667,4 @@ task.spawn(function()
 	end
 end)
 
-Util.toast("BF Legend Ultra 12.0", string.format("تم التشغيل ✅ (%s • %d/15 قدرة)", ENV.executorKind, ENV.capCount))
+Util.toast("BF Legend Ultra 13.0", string.format("تم التشغيل ✅ (%s • %d/15 قدرة)", ENV.executorKind, ENV.capCount))
