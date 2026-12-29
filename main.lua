@@ -1,25 +1,22 @@
 --[[
-	⚔️ BF LEGEND ULTRA v13.0 — Codex Turbo & Delta Edition (2026)
-	▶ بناء مطوّر ومخصص لمنفّذَي Codex و Delta بدون تعليق على الجوال
-	▶ متوافق مع تحديثات Blox Fruits v31.0.2+ (البحر 1/2/3 حتى لفل 3000)
+	BF LEGEND ULTRA v14.0 — X Blue Edition (Codex & Delta)
+	Clean single-owner Luau architecture for Blox Fruits v31.0.2+ (Sea 1/2/3, Lv. 1–3000)
 
-	✨ تحديثات v13.0:
-	  • إصلاح وضع (فاكهة كلك / M1): تثبيت آمن فوق الوحش (13–18 ستاد بعيداً عن ضربات الأعداء)
-	    مع كاشف هبوط دم فعلي (Auto-Probe): يرسل LeftClickRemote + RegisterAttack/Hit (Head)
-	    + Tool:Activate() + firesignal، وإن لم ينقص الدم خلال 0.45s يفعّل نقر/لمس حقيقي تلقائياً
-	  • نظام هدايا الكاندي الذكي للبحر الأول والثاني والثالث (مطابق لـ v31):
-	    يرصد الصناديق الملوّنة الحقيقية ذات اللمعان/النجوم فقط (بنفسجي/أزرق/أحمر/أبيض)،
-	    ويتعرف على بوتات الهدايا (Present Thief, Boxed Snowman, Evil Elf, Present Goon, Runaway Elf)،
-	    ويستخدم CollectionService + _WorldOrigin + مسحاً خلفياً ذكياً حتى 90,000 عنصر مع yield
-	    + تنقّل تلقائي بين جزر البحر الحالي لتفعيل StreamingEnabled بدون تعليق
-	  • أزرار تشخيص ونسخ فوري (setclipboard) لكل من (فاكهة كلك M1) و(الهدايا/الكاندي)
+	Key fixes in v14.0:
+	  • Single-owner combat & weapon switching (eliminates competing loops that broke Auto Level on weapon switch)
+	  • High-speed Fruit M1 engine (LeftClickRemote + RegisterAttack/Hit auto-part Head/HRP + Activate + non-blocking safe tap)
+	    with safe hover height (13–18 studs) so enemies cannot hit you
+	  • Transparency-safe Gift & Candy collector (Sea 1/2/3): never discards models with invisible HumanoidRootPart/Hitbox,
+	    scans nearest island first with chunked yielding, waits for scan completion before patrolling, and clears all
+	    spawned mobs (Present Thief, Boxed Snowman, Evil Elf, Present Goon, Runaway Elf) before moving on
+	  • New UI theme: dark-navy floating icon with white "X" + bright light-blue high-contrast menu for clear mobile visibility
 --]]
 
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
 
--- ===================== 1) طبقة المنفّذ والقدرات (Codex / Delta) =====================
+-- ===================== 1) Executor Capabilities =====================
 local ENV = {}
 do
 	local function fn(x) return type(x) == "function" and x or nil end
@@ -38,49 +35,47 @@ do
 	ENV.hookmetamethod = fn(hookmetamethod)
 	ENV.newcclosure = fn(newcclosure)
 	ENV.getnamecallmethod = fn(getnamecallmethod)
-	ENV.checkcaller = fn(checkcaller)
-	ENV.setclipboard = fn(setclipboard) or fn(toclipboard)
+	ENV.checkcaller = fn(checkcaller) or function() return false end
 	ENV.setfpscap = fn(setfpscap)
-	ENV.queue_on_teleport = fn(queue_on_teleport) or fn(queueonteleport) or (type(syn) == "table" and fn(syn.queue_on_teleport))
-	ENV.writefile = fn(writefile)
+	ENV.setclipboard = fn(setclipboard) or fn(toclipboard)
 	ENV.readfile = fn(readfile)
+	ENV.writefile = fn(writefile)
 	ENV.isfile = fn(isfile)
-	ENV.makefolder = fn(makefolder)
 	ENV.isfolder = fn(isfolder)
-	ENV.request = fn(request) or fn(http_request) or (type(syn) == "table" and fn(syn.request))
+	ENV.makefolder = fn(makefolder)
+	ENV.queueTeleport = fn(queue_on_teleport) or (type(syn) == "table" and fn(syn.queue_on_teleport)) or fn(queueonteleport)
+	ENV.request = fn(request) or fn(http_request) or (type(http) == "table" and fn(http.request)) or (type(syn) == "table" and fn(syn.request))
+	ENV.identifyexecutor = fn(identifyexecutor) or fn(getexecutorname)
 
-	local rawName = "Unknown"
-	local idFn = fn(identifyexecutor) or fn(getexecutorname)
-	if idFn then
-		local ok, res = pcall(idFn)
-		if ok and res ~= nil then rawName = tostring(res) end
+	local execName = "Standard"
+	if ENV.identifyexecutor then
+		local ok, res = pcall(ENV.identifyexecutor)
+		if ok and res then execName = tostring(res) end
 	end
-	ENV.executorName = rawName
-	local low = rawName:lower()
-	if low:find("codex", 1, true) then
-		ENV.executorKind = "Codex"
-	elseif low:find("delta", 1, true) then
-		ENV.executorKind = "Delta"
-	else
-		ENV.executorKind = "Standard"
-	end
-	ENV.isCodex = (ENV.executorKind == "Codex")
-	ENV.isDelta = (ENV.executorKind == "Delta")
+	local low = execName:lower()
+	ENV.executorName = execName
+	ENV.isCodex = low:find("codex", 1, true) ~= nil
+	ENV.isDelta = low:find("delta", 1, true) ~= nil
+	ENV.executorKind = ENV.isCodex and "Codex" or (ENV.isDelta and "Delta" or execName)
+	ENV.canHookAim = (ENV.hookmetamethod and ENV.newcclosure and ENV.getnamecallmethod) ~= nil
 
-	-- فحص قدرات Codex المتقدمة المتوفرة فعلياً
-	ENV.canHookAim = (ENV.hookmetamethod and ENV.newcclosure and ENV.getnamecallmethod and ENV.checkcaller) ~= nil
-	ENV.capCount = 0
+	local cnt = 0
 	for _, k in ipairs({
-		"cloneref", "gethui", "sethiddenproperty", "isnetworkowner",
+		"cloneref", "gethui", "protectgui", "sethiddenproperty", "isnetworkowner",
 		"firetouchinterest", "fireproximityprompt", "fireclickdetector",
 		"firesignal", "getconnections", "hookmetamethod", "setclipboard",
-		"setfpscap", "queue_on_teleport", "writefile", "request",
+		"readfile", "writefile", "queueTeleport",
 	}) do
-		if ENV[k] then ENV.capCount = ENV.capCount + 1 end
+		if ENV[k] ~= nil then cnt = cnt + 1 end
 	end
+	ENV.capCount = cnt
 end
 
--- ===================== 2) الخدمات الآمنة (cloneref) =====================
+if type(ENV.genv.__BFLegend_Cleanup) == "function" then
+	pcall(ENV.genv.__BFLegend_Cleanup)
+end
+
+-- ===================== 2) Services =====================
 local Svc = {}
 do
 	local function get(name)
@@ -116,25 +111,23 @@ local SEA = ({
 	[2753915549] = 1, [85211729168715] = 1,
 	[4442272183] = 2, [79091703265657] = 2,
 	[7449423635] = 3, [100117331123089] = 3,
-})[game.PlaceId]
+})[game.PlaceId] or 1
 
--- ===================== 3) الإعدادات والحالة الحية =====================
+-- ===================== 3) Settings & Single-Owner Runtime State =====================
 local S = {
-	-- التلفيل والقتال
+	-- Leveling & Combat
 	autoLevel = false,
-	autoQuest = true,
 	farmMode = "فوق الوحش",
 	farmHeight = 14,
-	tweenSpeed = 300,
-	usePortals = true,
 	bringMobs = true,
 	bringRadius = 280,
+	verifiedBring = true,
 	fastAttack = true,
 	hitAllMobs = true,
 	fastDelay = 0.015,
 	killAura = false,
-	auraRadius = 60,
-	auraPrediction = true,
+	auraRadius = 65,
+	auraPrediction = false,
 	autoEquip = true,
 	weapon = "auto",
 	farmWeaponMode = "بوكسات",
@@ -143,7 +136,7 @@ local S = {
 	autoKen = false,
 	autoRaceV3 = false,
 	autoRaceV4 = false,
-	-- الماستري الذكي
+	-- Smart Mastery
 	smartMastery = false,
 	masteryFinisher = "الفاكهة (سكلات)",
 	masterySource = "وحش المهمة (Auto Quest)",
@@ -153,17 +146,18 @@ local S = {
 	masteryC = true,
 	masteryV = true,
 	masteryF = false,
+	skillDelay = 0.35,
 	autoMasteryFruit = false,
 	autoMasterySword = false,
 	autoMasteryGun = false,
-	-- الفارم المتقدم والموارد
+	-- Advanced Farming
 	autoNearest = false,
-	farmMob = "",
 	autoFarmMob = false,
-	farmIsland = "",
+	farmMob = "",
 	autoFarmIsland = false,
-	material = "",
+	farmIsland = "",
 	autoMaterial = false,
+	material = "",
 	autoChest = false,
 	autoChestTP = false,
 	autoBerry = false,
@@ -171,23 +165,23 @@ local S = {
 	autoFactory = false,
 	autoPirateRaid = false,
 	autoCakePrince = false,
-	autoSummonCakePrince = false,
-	doughKingHop = false,
 	autoBones = false,
 	acceptBoneQuest = false,
 	autoRandomBone = false,
-	-- البوسات
-	boss = "",
+	-- Bosses
 	autoBoss = false,
+	boss = "",
 	autoAllBoss = false,
 	autoElite = false,
 	eliteHop = false,
 	bossAcceptQuest = false,
 	autoIndra = false,
 	autoKillIndra = false,
+	autoSummonCakePrince = false,
+	doughKingHop = false,
 	autoTyrant = false,
 	autoSummonTyrant = false,
-	-- الفواكه
+	-- Fruits
 	autoFruitTP = false,
 	autoFruitFly = false,
 	autoStoreFruit = false,
@@ -195,7 +189,7 @@ local S = {
 	fruitTarget = "Venom",
 	fruitSniper = false,
 	fruitSniperTP = false,
-	-- الأحداث وتحديث 2026 (v31)
+	-- Events & Candy Gifts (v31)
 	autoChristmas = false,
 	autoGiftBoxes = false,
 	giftIslandPatrol = true,
@@ -214,52 +208,60 @@ local S = {
 	sukuna = false,
 	yinyang = false,
 	mirage = false,
-	-- البحر والغارات
+	-- Sea & Boat
 	seaAttack = false,
 	autoShark = false,
+	pressF = false,
+	autoPressW = false,
 	autoSail = false,
 	shipSpeed = 300,
 	shipNoclip = false,
-	pressF = false,
-	autoPressW = false,
-	seaZone = "",
+	seaZone = "Zone 1",
 	autoBuyBoat = false,
-	seaCraft = "",
 	autoSeaCraft = false,
-	autoAzureEmber = false,
+	seaCraft = "",
+	autoDriveVolcano = false,
 	autoFrozenDim = false,
+	-- Raids & Dungeon
 	raidChip = "Flame",
 	autoBuyChip = false,
 	autoStartRaid = false,
+	raidGetFruit = false,
 	autoRaid = false,
 	autoNextIsland = false,
-	raidGetFruit = false,
+	autoAwaken = false,
 	autoStartLaw = false,
-	autoLaw = false,
 	autoKillLaw = false,
+	autoLaw = false,
 	autoDungeon = false,
-	-- الأغراض والعرق والصيد
+	-- Items & Races
+	autoRengoku = false,
 	autoCDK = false,
 	autoTTK = false,
-	autoRengoku = false,
-	accessory = "",
 	autoAccessory = false,
-	gun = "",
+	accessory = "",
 	autoGun = false,
-	otherItem = "",
+	gun = "",
 	autoOther = false,
+	otherItem = "",
+	autoRaceV2 = false,
+	autoTrialV4 = false,
+	autoPullLever = false,
+	autoBuyTrain = false,
 	autoObsV2 = false,
-	autoDojo = false,
-	autoDragonHunter = false,
 	autoDracoTrial = false,
 	autoVolcanoCraft = false,
 	autoVolcanicMagnet = false,
-	autoDriveVolcano = false,
-	autoGolem = false,
+	autoOpenChestNPC = false,
+	autoSpawn = false,
+	autoSpinHaki = false,
+	autoSafeZone = false,
+	autoAzureEmber = false,
 	autoCollectGear = false,
-	autoRaceV2 = false,
-	autoPullLever = false,
-	autoTrialV4 = false,
+	autoDojo = false,
+	autoDragonHunter = false,
+	autoGolem = false,
+	-- Fishing
 	fishRod = "Fishing Rod",
 	fishBait = "Basic Bait",
 	autoBuyRod = false,
@@ -267,37 +269,28 @@ local S = {
 	autoCatch = false,
 	autoSellFish = false,
 	autoCompleteFishQuest = false,
-	autoOpenChestNPC = false,
-	-- الحركة واللاعب والمهارات والانتقال
+	-- Stats
+	statName = "Melee",
+	statAmount = 1,
+	autoStats = false,
+	-- Movement & Teleport
+	tweenSpeed = 300,
+	usePortals = true,
 	walkSpeed = 32,
 	jumpPower = 50,
+	fly = false,
+	flySpeed = 150,
 	noclip = false,
 	infJump = false,
 	walkOnWater = false,
-	fly = false,
-	flySpeed = 150,
-	antiAfk = true,
-	spectate = "",
 	tpPlayer = "",
 	attackPlayer = false,
 	questPlayer = "",
 	autoAcceptPlayerQuest = false,
 	autoKillPlayerQuest = false,
-	autoSafeZone = false,
-	autoStat = "Melee",
-	autoStatAmount = 1,
-	autoStatOn = false,
-	island = "",
-	portal = "",
-	npc = "",
-	autoSkills = false,
-	skillZ = true,
-	skillX = true,
-	skillC = true,
-	skillV = true,
-	skillF = false,
-	skillDelay = 0.25,
-	-- الإسب
+	tpIsland = "",
+	tpNpc = "",
+	-- ESP
 	espPlayers = false,
 	espEnemies = false,
 	espBoss = false,
@@ -315,19 +308,16 @@ local S = {
 	espGear = false,
 	espSea = false,
 	espDealer = false,
-	espRange = 5000,
-	-- قدرات Codex / Delta والإعدادات
+	espRange = 1800,
+	-- System
+	uiScale = 1.0,
 	useHiddenUI = true,
-	verifiedBring = true,
 	codexAimHook = false,
-	autoReExec = false,
 	fpsCap = 60,
-	uiScale = 1,
+	antiAfk = true,
 	whiteScreen = false,
 	autoHop = false,
-	hopDelay = 20,
-	autoSpawn = false,
-	autoSpinHaki = false,
+	hopDelay = 60,
 	autoRejoinKick = true,
 	autoSaveCfg = true,
 	safeMode = false,
@@ -335,6 +325,7 @@ local S = {
 	disableNotify = false,
 }
 
+-- Single-owner runtime state
 local RT = {
 	stopped = false,
 	conns = {},
@@ -345,53 +336,63 @@ local RT = {
 	lookTarget = nil,
 	aimLockPos = nil,
 	currentTask = "خامل",
-	currentMob = nil,
-	lastMobPos = nil,
-	lastMobName = "",
-	lastKilledPos = nil,
-	waveSet = setmetatable({}, {__mode = "k"}),
-	visitedChests = setmetatable({}, {__mode = "k"}),
-	visitedGifts = setmetatable({}, {__mode = "k"}),
-	giftCandidates = {},
-	candyCandidates = {},
-	giftScanRunning = false,
-	lastGiftScan = 0,
-	giftStatusText = "",
-	lockedGift = nil,
-	lockedGiftPos = nil,
-	lockedGiftSince = 0,
-	lockedGiftGraceUntil = 0,
-	giftPatrolIdx = 0,
-	giftPatrolWaitUntil = 0,
+	-- Single-owner combat context (written ONLY by dispatcher/Combat)
+	activeMode = "بوكسات",
+	activeTarget = nil,
+	activeAimPos = nil,
+	activeNameFilter = nil,
+	activeIsGift = false,
+	activeGiftPart = nil,
+	activeFloorPct = nil,
+	activeContextAt = 0,
+	equippedMode = "",
+	lastEquipAt = 0,
+	lastHitAt = 0,
+	lastBusoAt = 0,
+	lastSkillAt = 0,
+	lastFruitM1At = 0,
+	lastFruitActAt = 0,
+	lastTapAt = 0,
 	fruitCombo = 0,
-	lastFruitClick = 0,
-	lastFruitSignal = 0,
-	lastVUClick = 0,
-	lastEquipSwitchAt = 0,
+	fruitUseHead = true,
 	fruitProbeMob = nil,
 	fruitProbeHP = 0,
 	fruitProbeSince = 0,
 	fruitLastDmgAt = 0,
 	fruitLastDmgDelta = 0,
 	fruitNeedsTap = false,
-	fruitLastMode = "init",
+	fruitLastPipe = "idle",
+	modeFinishing = false,
+	masteryFinishing = false,
+	-- Wave & Quest state
+	currentMob = nil,
+	lastMobPos = nil,
+	lastMobName = "",
+	lastKilledPos = nil,
+	waveSet = setmetatable({}, {__mode = "k"}),
+	questLabelRef = nil,
+	spawnPatrolIdx = 0,
+	qs = {id = nil, index = nil, mob = nil, acceptedAt = 0, goneSince = nil, lastAttempt = 0, failCount = 0, bypassUntil = 0},
+	-- Gift & Candy engine state
+	visitedChests = setmetatable({}, {__mode = "k"}),
+	visitedGifts = setmetatable({}, {__mode = "k"}),
+	giftCandidates = {},
+	candyCandidates = {},
+	giftScanRunning = false,
+	lastGiftScan = 0,
+	scanDoneAt = 0,
+	giftStatusText = "",
+	lockedGift = nil,
+	lockedGiftPart = nil,
+	lockedGiftPos = nil,
+	lockedGiftSince = 0,
+	lockedGiftGraceUntil = 0,
+	giftPatrolIdx = 0,
+	giftPatrolArrivedAt = 0,
+	giftPatrolMaxWait = 0,
+	-- Misc
 	visitedRaidIslands = {},
 	bossSpotCheck = {},
-	questLabelRef = nil,
-	masteryFinishing = false,
-	modeFinishing = false,
-	activeCombatMode = "بوكسات",
-	spawnPatrolIdx = 0,
-	qs = {
-		id = nil,
-		index = nil,
-		mob = nil,
-		acceptedAt = 0,
-		goneSince = nil,
-		lastAttempt = 0,
-		failCount = 0,
-		bypassUntil = 0,
-	},
 	flyBV = nil,
 	flyBG = nil,
 	farmBV = nil,
@@ -405,97 +406,78 @@ local RT = {
 }
 
 local Util = {}
-function Util.toast(title, text)
-	if S.disableNotify then return end
-	pcall(function()
-		Svc.SG:SetCore("SendNotification", {Title = title, Text = text, Duration = 4})
-	end)
+function Util.char() return lp.Character end
+function Util.root() local c = lp.Character; return c and c:FindFirstChild("HumanoidRootPart") end
+function Util.hum() local c = lp.Character; return c and c:FindFirstChildOfClass("Humanoid") end
+function Util.bag() return lp:FindFirstChild("Backpack") end
+function Util.enemies() return Svc.WS:FindFirstChild("Enemies") end
+function Util.seaBeasts() return Svc.WS:FindFirstChild("SeaBeasts") end
+function Util.alive() local h = Util.hum(); return h ~= nil and h.Health > 0 and Util.root() ~= nil end
+
+function Util.lvl()
+	local d = lp:FindFirstChild("Data")
+	local l = d and d:FindFirstChild("Level")
+	return l and tonumber(l.Value) or 1
 end
 
-if not SEA then
-	Util.toast("BF Legend Ultra 13.0", "يعمل داخل Blox Fruits فقط.")
-	return
+function Util.vec(v)
+	if typeof(v) == "Vector3" then return v end
+	if typeof(v) == "CFrame" then return v.Position end
+	if type(v) == "table" and v[1] and v[2] and v[3] then return Vector3.new(v[1], v[2], v[3]) end
+	return nil
 end
 
--- تنظيف النسخة السابقة من كل الأماكن المحتملة (gethui / CoreGui / PlayerGui)
-if ENV.genv.__BFLegendStop then
-	pcall(ENV.genv.__BFLegendStop)
+function Util.boat()
+	local h = Util.hum()
+	local seat = h and h.SeatPart
+	return seat and seat:FindFirstAncestorOfClass("Model") or nil
 end
-do
-	local function purgeGui(parent)
-		if not parent then return end
-		pcall(function()
-			for _, name in ipairs({"BFLegendUI", "BFLWhiteScreen"}) do
-				local old = parent:FindFirstChild(name)
-				if old then old:Destroy() end
-			end
-		end)
-	end
-	if ENV.gethui then purgeGui(ENV.gethui()) end
-	purgeGui(Svc.CoreGui)
-	purgeGui(lp:FindFirstChild("PlayerGui"))
-	pcall(function()
-		for _, d in ipairs(Svc.WS:GetDescendants()) do
-			local n = d.Name
-			if n == "BFL_ESP" or n == "BFL_ESPHL" or n == "BFLWaterWalk" or n == "BFLFarmHold" or n == "BFLFly" or n == "BFLFlyG" then
-				d:Destroy()
+
+function Util.getTool(name)
+	if not name or name == "" then return nil end
+	local low = name:lower()
+	for _, box in ipairs({Util.char(), Util.bag()}) do
+		if box then
+			for _, t in ipairs(box:GetChildren()) do
+				if t:IsA("Tool") and (t.Name == name or t.Name:lower():find(low, 1, true)) then
+					return t
+				end
 			end
 		end
-	end)
+	end
+	return nil
 end
 
-function Util.connect(signal, fn)
-	local c = signal:Connect(function(...)
-		if RT.stopped then return end
-		fn(...)
-	end)
+function Util.equipTool(name)
+	local t = Util.getTool(name)
+	local h = Util.hum()
+	if t and h then
+		local cur = Util.char() and Util.char():FindFirstChildOfClass("Tool")
+		if cur ~= t then
+			pcall(function() h:EquipTool(t) end)
+			RT.lastEquipAt = os.clock()
+		end
+	end
+end
+
+function Util.toast(title, text)
+	if S.disableNotify then return end
+	pcall(function() Svc.SG:SetCore("SendNotification", {Title = title, Text = text, Duration = 4}) end)
+end
+
+function Util.connect(sig, fn)
+	local c = sig:Connect(fn)
 	RT.conns[#RT.conns + 1] = c
 	return c
 end
 
-function Util.char() return lp.Character end
-function Util.hum() local c = lp.Character; return c and c:FindFirstChildOfClass("Humanoid") end
-function Util.root()
-	local c = lp.Character
-	local h = c and c:FindFirstChildOfClass("Humanoid")
-	if h and h.Health > 0 then return c:FindFirstChild("HumanoidRootPart") end
-	return nil
-end
-function Util.alive() return Util.root() ~= nil end
-function Util.lvl()
-	local ok, v = pcall(function() return lp.Data.Level.Value end)
-	return (ok and type(v) == "number") and v or 1
-end
-function Util.bag() return lp:FindFirstChildOfClass("Backpack") end
-function Util.enemies() return Svc.WS:FindFirstChild("Enemies") end
-function Util.seaBeasts() return Svc.WS:FindFirstChild("SeaBeasts") end
-function Util.boat() local h = Util.hum(); return (h and h.SeatPart) and h.SeatPart.Parent or nil end
-function Util.vec(p)
-	local tp = typeof(p)
-	if tp == "Vector3" then return p end
-	if tp == "CFrame" then return p.Position end
-	if type(p) == "table" and p[1] then return Vector3.new(p[1], p[2], p[3]) end
-	return nil
-end
-function Util.getTool(name)
-	local c, b = Util.char(), Util.bag()
-	local t = (c and c:FindFirstChild(name)) or (b and b:FindFirstChild(name))
-	return (t and t:IsA("Tool")) and t or nil
-end
-function Util.equipTool(name)
-	local t = Util.getTool(name)
-	local h = Util.hum()
-	if t and h then pcall(function() h:EquipTool(t) end) end
-end
-
--- إدارة ملفات الإعدادات
 local CFG_DIR = "BFLegendUltra"
-local CFG_PATH = CFG_DIR .. "/config_v13.json"
-local CFG_FALLBACK = "BFLegend_Config_v13.json"
+local CFG_PATH = CFG_DIR .. "/config_v14.json"
+local CFG_FALLBACK = "BFLegend_Config_v14.json"
 
 function Util.saveConfig()
 	if not ENV.writefile then return false end
-	local ok = pcall(function()
+	return pcall(function()
 		local enc = Svc.HTTP:JSONEncode(S)
 		if ENV.isfolder and ENV.makefolder and not ENV.isfolder(CFG_DIR) then
 			ENV.makefolder(CFG_DIR)
@@ -506,18 +488,42 @@ function Util.saveConfig()
 			ENV.writefile(CFG_FALLBACK, enc)
 		end
 	end)
-	return ok
 end
 
 function Util.loadConfig()
 	if not (ENV.readfile and ENV.isfile) then return nil end
 	local path = (ENV.isfile(CFG_PATH) and CFG_PATH) or (ENV.isfile(CFG_FALLBACK) and CFG_FALLBACK)
 	if not path then return nil end
-	local ok, data = pcall(function()
-		return Svc.HTTP:JSONDecode(ENV.readfile(path))
+	local ok, data = pcall(function() return Svc.HTTP:JSONDecode(ENV.readfile(path)) end)
+	return (ok and type(data) == "table") and data or nil
+end
+
+if game.PlaceId ~= 2753915549 and game.PlaceId ~= 4442272183 and game.PlaceId ~= 7449423635
+	and game.PlaceId ~= 85211729168715 and game.PlaceId ~= 79091703265657 and game.PlaceId ~= 100117331123089 then
+	Util.toast("BF Legend Ultra 14.0", "يعمل داخل Blox Fruits فقط.")
+	return
+end
+
+-- Anti-AFK via getconnections(Idled)
+if S.antiAfk and ENV.getconnections then
+	pcall(function()
+		for _, conn in ipairs(ENV.getconnections(lp.Idled)) do
+			if conn.Disable then conn:Disable(); RT.afkDisabled = true
+			elseif conn.Disconnect then conn:Disconnect(); RT.afkDisabled = true end
+		end
 	end)
-	if ok and type(data) == "table" then return data end
-	return nil
+end
+
+if S.removeVFX then
+	pcall(function()
+		Svc.Light.GlobalShadows = false
+		Svc.Light.FogEnd = 1e6
+		for _, v in ipairs(Svc.WS:GetDescendants()) do
+			if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Smoke") or v:IsA("Fire") then
+				v.Enabled = false
+			end
+		end
+	end)
 end
 
 -- ===================== 4) قاعدة بيانات العالم (v31 / Lv 1–3000) =====================
@@ -848,11 +854,12 @@ DB.Codes = {
 	"StrawHatMaine","Sub2OfficialNoobie","Fudd10","Bignews","TheGreatAce","CHANDLER",
 }
 
--- ===================== 5) طبقة الريموتات (Net) =====================
+
+-- ===================== 5) Remotes (Net) =====================
 local Net = {Remotes = Svc.RS:WaitForChild("Remotes", 15), atk = nil, hit = nil, commE = nil, lastCheck = 0}
 Net.CommF = Net.Remotes and Net.Remotes:WaitForChild("CommF_", 10)
 if not Net.CommF then
-	Util.toast("BF Legend Ultra 13.0", "تعذر الاتصال بـ CommF_ — أعد الدخول.")
+	Util.toast("BF Legend Ultra 14.0", "تعذر الاتصال بـ CommF_ — أعد الدخول.")
 	return
 end
 
@@ -872,12 +879,16 @@ function Net.resolve()
 		if folder then
 			Net.atk = folder:FindFirstChild("RE/RegisterAttack") or folder:FindFirstChild("RegisterAttack")
 			Net.hit = folder:FindFirstChild("RE/RegisterHit") or folder:FindFirstChild("RegisterHit")
-			if not Net.atk or not Net.hit then
-				for _, ch in ipairs(folder:GetDescendants()) do
-					if ch:IsA("RemoteEvent") then
-						local nl = ch.Name:lower()
-						if nl:find("registerattack", 1, true) then Net.atk = ch end
-						if nl:find("registerhit", 1, true) then Net.hit = ch end
+		end
+		if not Net.atk or not Net.hit then
+			for _, root in ipairs({mods, Net.Remotes}) do
+				if root then
+					for _, ch in ipairs(root:GetDescendants()) do
+						if ch:IsA("RemoteEvent") then
+							local nl = ch.Name:lower()
+							if not Net.atk and nl:find("registerattack", 1, true) then Net.atk = ch end
+							if not Net.hit and nl:find("registerhit", 1, true) then Net.hit = ch end
+						end
 					end
 				end
 			end
@@ -888,34 +899,25 @@ function Net.resolve()
 end
 Net.resolve()
 
--- ===================== 6) محرك الملاحة والانتقال الآمن =====================
+-- ===================== 6) Navigation Engine =====================
 local Nav = {lastPortal = 0}
 
 function Nav.tryPortal(destPos)
 	if not S.usePortals or S.autoRaid or S.autoDungeon then return false end
 	if os.clock() - Nav.lastPortal < 1.2 then return false end
-	local r = Util.root()
-	if not r then return false end
+	local r = Util.root(); if not r then return false end
 	local cur = r.Position
 	if SEA == 1 and cur.X > 40000 and destPos.X < 40000 then
-		Nav.lastPortal = os.clock()
-		Net.comm("requestEntrance", Vector3.new(3864.68, 6.73, -1926.21))
-		task.wait(0.35)
-		return true
+		Nav.lastPortal = os.clock(); Net.comm("requestEntrance", Vector3.new(3864.68, 6.73, -1926.21)); task.wait(0.35); return true
 	end
 	if SEA == 2 and cur.Z > 25000 and destPos.Z < 25000 then
-		Nav.lastPortal = os.clock()
-		Net.comm("requestEntrance", Vector3.new(-6508.55, 89.03, -132.83))
-		task.wait(0.35)
-		return true
+		Nav.lastPortal = os.clock(); Net.comm("requestEntrance", Vector3.new(-6508.55, 89.03, -132.83)); task.wait(0.35); return true
 	end
 	local list = DB.Portals[SEA]
 	if not list then return false end
 	for _, p in ipairs(list) do
 		if p.zone and p.zone(destPos) and not p.zone(cur) then
-			Nav.lastPortal = os.clock()
-			Net.comm("requestEntrance", p.pos)
-			task.wait(0.35)
+			Nav.lastPortal = os.clock(); Net.comm("requestEntrance", p.pos); task.wait(0.35)
 			local nr = Util.root()
 			if nr and (nr.Position - p.pos).Magnitude < 2500 then return true end
 		end
@@ -923,41 +925,33 @@ function Nav.tryPortal(destPos)
 	if destPos.Y < -500 or cur.Y < -500 then return false end
 	local curDist = (destPos - cur).Magnitude
 	if curDist < 3200 then return false end
-	local bestP, bestD = nil, curDist - 1800
+	local bp, bd = nil, curDist - 1200
 	for _, p in ipairs(list) do
 		if not p.zone then
 			local d = (destPos - p.pos).Magnitude
-			if d < bestD then bestD = d; bestP = p.pos end
+			if d < bd then bd = d; bp = p.pos end
 		end
 	end
-	if bestP then
-		Nav.lastPortal = os.clock()
-		Net.comm("requestEntrance", bestP)
-		task.wait(0.35)
+	if bp then
+		Nav.lastPortal = os.clock(); Net.comm("requestEntrance", bp); task.wait(0.35)
 		local nr = Util.root()
-		if nr and (nr.Position - bestP).Magnitude < 800 then return true end
+		return nr ~= nil and (destPos - nr.Position).Magnitude < curDist - 600
 	end
 	return false
 end
 
 function Nav.stopHover()
-	RT.isHover = false
-	RT.hoverPos = nil
-	RT.lookTarget = nil
-	RT.aimLockPos = nil
+	RT.isHover = false; RT.hoverPos = nil; RT.lookTarget = nil
 	if RT.farmBV then pcall(function() RT.farmBV:Destroy() end); RT.farmBV = nil end
 	local h = Util.hum()
-	if h and not RT.isMoving then pcall(function() h.PlatformStand = false end) end
+	if h and not RT.isMoving and not S.fly then pcall(function() h.PlatformStand = false end) end
 end
 
 function Nav.cancelMove()
+	if RT.activeTween then pcall(function() RT.activeTween:Cancel() end); RT.activeTween = nil end
 	RT.isMoving = false
-	if RT.activeTween then
-		pcall(function() RT.activeTween:Cancel() end)
-		RT.activeTween = nil
-	end
 	local h = Util.hum()
-	if h and not RT.isHover then pcall(function() h.PlatformStand = false end) end
+	if h and not RT.isHover and not S.fly then pcall(function() h.PlatformStand = false end) end
 end
 
 function Nav.stopFly()
@@ -970,16 +964,11 @@ function Nav.goTo(target, speed, stopCheck)
 	local r = Util.root()
 	local pos = Util.vec(target)
 	if not r or not pos then return false end
-
 	local h = Util.hum()
-	if h and h.Sit and not S.autoSail and not S.pressF then
-		pcall(function() h.Sit = false end)
-	end
+	if h and h.Sit and not S.autoSail and not S.pressF then pcall(function() h.Sit = false end) end
 
 	Nav.tryPortal(pos)
-	r = Util.root()
-	if not r then return false end
-
+	r = Util.root(); if not r then return false end
 	local d = (pos - r.Position).Magnitude
 	if d <= 10 then
 		r.AssemblyLinearVelocity = Vector3.zero
@@ -999,14 +988,12 @@ function Nav.goTo(target, speed, stopCheck)
 		Nav.cancelMove()
 		RT.isMoving = true
 		if ch then pcall(function() ch.PlatformStand = true end) end
-
 		local spd = math.clamp(ovSpd or speed or S.tweenSpeed or 300, 80, 350)
 		local dur = math.max(0.03, dist / spd)
 		local tw = Svc.Tween:Create(cr, TweenInfo.new(dur, Enum.EasingStyle.Linear), {
 			CFrame = CFrame.new(segPos) * (cr.CFrame - cr.CFrame.Position),
 		})
 		RT.activeTween = tw
-
 		local done = false
 		local conn = tw.Completed:Connect(function() done = true end)
 		tw:Play()
@@ -1018,19 +1005,14 @@ function Nav.goTo(target, speed, stopCheck)
 				if RT.activeTween == tw then RT.activeTween = nil end
 				RT.isMoving = false
 				local nh = Util.hum()
-				if nh and not RT.isHover then pcall(function() nh.PlatformStand = false end) end
+				if nh and not RT.isHover and not S.fly then pcall(function() nh.PlatformStand = false end) end
 				return false
 			end
 			local nr = Util.root()
 			if nr then
 				local cd = (segPos - nr.Position).Magnitude
-				if cd < bestD then
-					bestD = cd
-				elseif cd > bestD + 140 then
-					rebounced = true
-					pcall(function() tw:Cancel() end)
-					break
-				end
+				if cd < bestD then bestD = cd
+				elseif cd > bestD + 140 then rebounced = true; pcall(function() tw:Cancel() end); break end
 				nr.AssemblyLinearVelocity = Vector3.zero
 				nr.AssemblyAngularVelocity = Vector3.zero
 			end
@@ -1044,7 +1026,7 @@ function Nav.goTo(target, speed, stopCheck)
 			return seg(segPos, math.max(180, math.min(250, spd * 0.8)), true)
 		end
 		local nh = Util.hum()
-		if nh and not RT.isHover then pcall(function() nh.PlatformStand = false end) end
+		if nh and not RT.isHover and not S.fly then pcall(function() nh.PlatformStand = false end) end
 		return not rebounced
 	end
 
@@ -1056,17 +1038,12 @@ end
 
 function Nav.smartTP(target)
 	Nav.cancelMove()
-	local r = Util.root()
-	local pos = Util.vec(target)
+	local r = Util.root(); local pos = Util.vec(target)
 	if not r or not pos then return end
 	Nav.tryPortal(pos)
-	r = Util.root()
-	if not r then return end
+	r = Util.root(); if not r then return end
 	if (pos - r.Position).Magnitude <= 320 then
-		pcall(function()
-			r.AssemblyLinearVelocity = Vector3.zero
-			r.CFrame = CFrame.new(pos) * (r.CFrame - r.CFrame.Position)
-		end)
+		pcall(function() r.AssemblyLinearVelocity = Vector3.zero; r.CFrame = CFrame.new(pos) * (r.CFrame - r.CFrame.Position) end)
 	else
 		Nav.goTo(pos, math.clamp(S.tweenSpeed or 300, 250, 320))
 	end
@@ -1074,22 +1051,14 @@ end
 
 function Nav.touch(part, useTweenFallback)
 	if not part or not part.Parent then return end
-	local r = Util.root()
-	if not r then return end
+	local r = Util.root(); if not r then return end
 	local ok = false
 	if ENV.firetouchinterest then
-		ok = pcall(function()
-			ENV.firetouchinterest(r, part, 0)
-			task.wait(0.05)
-			ENV.firetouchinterest(r, part, 1)
-		end)
+		ok = pcall(function() ENV.firetouchinterest(r, part, 0); task.wait(0.04); ENV.firetouchinterest(r, part, 1) end)
 	end
 	if (r.Position - part.Position).Magnitude <= 35 then
-		pcall(function()
-			r.AssemblyLinearVelocity = Vector3.zero
-			r.CFrame = part.CFrame
-		end)
-		task.wait(0.08)
+		pcall(function() r.AssemblyLinearVelocity = Vector3.zero; r.CFrame = part.CFrame end)
+		task.wait(0.06)
 	elseif not ok then
 		if useTweenFallback then Nav.goTo(part.Position) else Nav.smartTP(part.Position) end
 	end
@@ -1098,13 +1067,8 @@ end
 function Nav.prompt(pr)
 	if not pr or not pr:IsA("ProximityPrompt") then return end
 	pcall(function()
-		if ENV.fireproximityprompt then
-			ENV.fireproximityprompt(pr)
-		else
-			pr:InputHoldBegin()
-			task.wait(pr.HoldDuration or 0.1)
-			pr:InputHoldEnd()
-		end
+		if ENV.fireproximityprompt then ENV.fireproximityprompt(pr)
+		else pr:InputHoldBegin(); task.wait(pr.HoldDuration or 0.1); pr:InputHoldEnd() end
 	end)
 end
 
@@ -1138,8 +1102,7 @@ end
 
 function Nav.findNPC(name)
 	if not name or name == "" then return nil end
-	local nf = Svc.WS:FindFirstChild("NPCs")
-	if not nf then return nil end
+	local nf = Svc.WS:FindFirstChild("NPCs"); if not nf then return nil end
 	local low = name:lower()
 	for _, m in ipairs(nf:GetChildren()) do
 		if m:IsA("Model") and m.Name:lower():find(low, 1, true) then return m end
@@ -1157,22 +1120,15 @@ function Nav.npcPos(name)
 	return (tbl and tbl[name]) or nil
 end
 
--- بحث BFS سريع O(1) حتى 40,000 عنصر
 function Nav.findByName(names, maxDist, rootFolder, requireVis)
-	local r = Util.root()
-	if not r then return nil end
-	local best, bd = nil, maxDist or math.huge
-	local lows = {}
+	local r = Util.root(); if not r then return nil end
+	local best, bd, lows = nil, maxDist or math.huge, {}
 	for i, k in ipairs(names) do lows[i] = k:lower() end
-	local function hit(n)
-		local nl = n:lower()
-		for i = 1, #lows do if nl:find(lows[i], 1, true) then return true end end
-		return false
-	end
+	local function hit(n) local nl = n:lower(); for i = 1, #lows do if nl:find(lows[i], 1, true) then return true end end; return false end
 	local q, head, seen = {rootFolder or Svc.WS}, 1, 0
 	while head <= #q and seen < 40000 do
 		local cur = q[head]; head = head + 1; seen = seen + 1
-		if seen % 2000 == 0 then task.wait() end
+		if seen % 1500 == 0 then task.wait() end
 		for _, ch in ipairs(cur:GetChildren()) do
 			if ch:IsA("BasePart") or ch:IsA("Model") or ch:IsA("Folder") then
 				if (ch:IsA("BasePart") or ch:IsA("Model")) and hit(ch.Name) then
@@ -1190,33 +1146,22 @@ function Nav.findByName(names, maxDist, rootFolder, requireVis)
 end
 
 function Nav.findModelByName(names, maxDist, rootFolder)
-	local r = Util.root()
-	if not r then return nil end
-	local best, bd = nil, maxDist or math.huge
-	local lows = {}
+	local r = Util.root(); if not r then return nil end
+	local best, bd, lows = nil, maxDist or math.huge, {}
 	for i, k in ipairs(names) do lows[i] = k:lower() end
-	local function hit(n)
-		local nl = n:lower()
-		for i = 1, #lows do if nl:find(lows[i], 1, true) then return true end end
-		return false
-	end
+	local function hit(n) local nl = n:lower(); for i = 1, #lows do if nl:find(lows[i], 1, true) then return true end end; return false end
 	local q, head, seen = {rootFolder or Svc.WS}, 1, 0
 	while head <= #q and seen < 40000 do
 		local cur = q[head]; head = head + 1; seen = seen + 1
-		if seen % 2000 == 0 then task.wait() end
+		if seen % 1500 == 0 then task.wait() end
 		for _, ch in ipairs(cur:GetChildren()) do
 			if ch:IsA("Model") then
 				if hit(ch.Name) then
 					local hrp = ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChildWhichIsA("BasePart", true)
-					if hrp then
-						local d = (hrp.Position - r.Position).Magnitude
-						if d < bd then bd = d; best = ch end
-					end
+					if hrp then local d = (hrp.Position - r.Position).Magnitude; if d < bd then bd = d; best = ch end end
 				end
 				q[#q + 1] = ch
-			elseif ch:IsA("Folder") then
-				q[#q + 1] = ch
-			end
+			elseif ch:IsA("Folder") then q[#q + 1] = ch end
 		end
 	end
 	return best
@@ -1224,10 +1169,7 @@ end
 
 function Nav.httpGet(url)
 	if type(game.HttpGet) == "function" then return game:HttpGet(url) end
-	if ENV.request then
-		local res = ENV.request({Url = url, Method = "GET"})
-		return res and res.Body
-	end
+	if ENV.request then local res = ENV.request({Url = url, Method = "GET"}); return res and res.Body end
 	error("HTTP غير متاح في هذا المنفّذ")
 end
 
@@ -1238,18 +1180,17 @@ function Nav.serverHop(lowPlayers)
 		if data and data.data then
 			for _, srv in ipairs(data.data) do
 				if srv.id ~= game.JobId and srv.playing < srv.maxPlayers then
-					Svc.TP:TeleportToPlaceInstance(game.PlaceId, srv.id, lp)
-					return
+					Svc.TP:TeleportToPlaceInstance(game.PlaceId, srv.id, lp); return
 				end
 			end
 		end
 		Svc.TP:Teleport(game.PlaceId, lp)
 	end)
-	if not ok then Util.toast("BF Legend Ultra 13.0", "تعذر التبديل: " .. tostring(err)) end
+	if not ok then Util.toast("BF Legend Ultra 14.0", "تعذر التبديل: " .. tostring(err)) end
 end
 
--- ===================== 7) محرك القتال والمهارات (Codex Aim + Mobile Tap) =====================
-local Combat = {lastHit = 0, lastBuso = 0, lastSkill = 0}
+-- ===================== 7) Single-Owner Combat Engine =====================
+local Combat = {}
 
 function Combat.installCodexAimHook()
 	if RT.aimHookInstalled or not ENV.canHookAim then return false end
@@ -1258,19 +1199,14 @@ function Combat.installCodexAimHook()
 		local old
 		old = ENV.hookmetamethod(game, "__namecall", ENV.newcclosure(function(self, ...)
 			if not RT.stopped and S.codexAimHook and RT.aimLockPos and not ENV.checkcaller() then
-				local method = ENV.getnamecallmethod()
-				if method == "FireServer" and typeof(self) == "Instance" and self:IsA("RemoteEvent") then
+				if ENV.getnamecallmethod() == "FireServer" and typeof(self) == "Instance" and self:IsA("RemoteEvent") then
 					local c = lp.Character
 					if c and self:IsDescendantOf(c) then
 						local a1 = select(1, ...)
 						if typeof(a1) == "Vector3" then
-							local rest = {...}
-							rest[1] = RT.aimLockPos
-							return old(self, unpack(rest))
+							local rest = {...}; rest[1] = RT.aimLockPos; return old(self, unpack(rest))
 						elseif typeof(a1) == "CFrame" then
-							local rest = {...}
-							rest[1] = CFrame.new(RT.aimLockPos) * (a1 - a1.Position)
-							return old(self, unpack(rest))
+							local rest = {...}; rest[1] = CFrame.new(RT.aimLockPos) * (a1 - a1.Position); return old(self, unpack(rest))
 						end
 					end
 				end
@@ -1288,7 +1224,7 @@ function Combat.toolCat(tool)
 end
 
 function Combat.isMelee(tool)
-	if not tool then return false end
+	if not tool or not tool:IsA("Tool") then return false end
 	if DB.Melee[tool.Name:lower()] then return true end
 	local c = Combat.toolCat(tool)
 	return c == "melee" or c == "fighting style"
@@ -1324,25 +1260,20 @@ function Combat.isFruit(tool)
 	for _, gn in ipairs(DB.Guns) do if nl == gn:lower() then return false end end
 	for _, fn in ipairs(DB.Fruits) do
 		local fl = fn:lower()
-		if nl == fl or nl == (fl .. "-" .. fl) or nl:find(fl, 1, true) then
-			return true
-		end
+		if nl == fl or nl == (fl .. "-" .. fl) or nl:find(fl, 1, true) then return true end
 	end
 	return false
 end
 
 function Combat.matchesCat(tool, cats)
 	local ct = Combat.toolCat(tool)
+	local nl = tool.Name:lower()
 	for _, want in ipairs(cats) do
 		if want == "fruit" or want == "blox fruit" then
 			if Combat.isFruit(tool) then return true end
 		elseif ct:find(want, 1, true) then
 			return true
-		end
-	end
-	local nl = tool.Name:lower()
-	for _, want in ipairs(cats) do
-		if want == "sword" then
+		elseif want == "sword" then
 			for _, sn in ipairs(DB.Swords) do if nl:find(sn:lower(), 1, true) then return true end end
 		elseif want == "gun" then
 			for _, gn in ipairs(DB.Guns) do if nl:find(gn:lower(), 1, true) then return true end end
@@ -1351,116 +1282,114 @@ function Combat.matchesCat(tool, cats)
 	return false
 end
 
-function Combat.findFruitTool()
+function Combat.findToolForMode(mode)
+	local m = mode or "بوكسات"
 	local c, bag = Util.char(), Util.bag()
 	local cur = c and c:FindFirstChildOfClass("Tool")
-	if cur and Combat.isFruit(cur) then return cur end
+	if m == "بوكسات" and S.weapon ~= "auto" and S.weapon ~= "" then
+		local t = Util.getTool(S.weapon); if t then return t end
+	end
+	local function check(t)
+		if not t or not t:IsA("Tool") then return false end
+		if m == "سيوف" then return Combat.matchesCat(t, {"sword"})
+		elseif m == "جن" then return Combat.matchesCat(t, {"gun"})
+		elseif m == "فاكهة كلك" or m == "فاكهة_إنهاء" then return Combat.isFruit(t)
+		else return Combat.isMelee(t) end
+	end
+	if cur and check(cur) then return cur end
 	if bag then
 		for _, t in ipairs(bag:GetChildren()) do
-			if t:IsA("Tool") and Combat.isFruit(t) then return t end
+			if check(t) then return t end
 		end
 	end
 	return nil
 end
 
-function Combat.equipFruit()
+-- Anti-thrash equip: switches cleanly without canceling Roblox tool animations
+function Combat.equipMode(mode, force)
 	local c, h = Util.char(), Util.hum()
 	if not c or not h or h.Health <= 0 then return nil end
+	local want = Combat.findToolForMode(mode)
+	if not want then return nil end
 	local cur = c:FindFirstChildOfClass("Tool")
-	if cur and Combat.isFruit(cur) then return cur end
-	local bag = Util.bag()
-	if bag then
-		for _, t in ipairs(bag:GetChildren()) do
-			if t:IsA("Tool") and Combat.isFruit(t) then
-				pcall(function() h:EquipTool(t) end)
-				RT.lastEquipSwitchAt = os.clock()
-				return t
-			end
-		end
+	if cur == want then
+		RT.equippedMode = mode
+		return cur
 	end
-	return nil
-end
-
-function Combat.equipMelee()
-	local c, h = Util.char(), Util.hum()
-	if not c or not h or h.Health <= 0 then return false end
-	local cur = c:FindFirstChildOfClass("Tool")
-	if cur and Combat.isMelee(cur) then return true end
-	local bag = Util.bag()
-	if bag then
-		for _, t in ipairs(bag:GetChildren()) do
-			if t:IsA("Tool") and Combat.isMelee(t) then
-				pcall(function() h:EquipTool(t) end)
-				RT.lastEquipSwitchAt = os.clock()
-				return true
-			end
-		end
+	local now = os.clock()
+	if not S.autoEquip and not force and mode == "بوكسات" and cur ~= nil then
+		RT.equippedMode = mode
+		return cur
 	end
-	return false
-end
-
-function Combat.equipCat(cats)
-	local c, h = Util.char(), Util.hum()
-	if not c or not h or h.Health <= 0 then return false end
-	local cur = c:FindFirstChildOfClass("Tool")
-	if cur and Combat.matchesCat(cur, cats) then return true end
-	local bag = Util.bag()
-	if bag then
-		for _, t in ipairs(bag:GetChildren()) do
-			if t:IsA("Tool") and Combat.matchesCat(t, cats) then
-				pcall(function() h:EquipTool(t) end)
-				RT.lastEquipSwitchAt = os.clock()
-				return true
-			end
-		end
+	if not force and (now - (RT.lastEquipAt or 0) < 0.28) then
+		return cur
 	end
-	return false
-end
-
-function Combat.equipBest(force)
-	if RT.stopped then return end
-	local c, h = Util.char(), Util.hum()
-	if not c or not h or h.Health <= 0 then return end
-	local cur = c:FindFirstChildOfClass("Tool")
-	if S.weapon ~= "auto" and S.weapon ~= "" then
-		if cur and cur.Name == S.weapon then return end
-		local t = Util.getTool(S.weapon)
-		if t then pcall(function() h:EquipTool(t) end); return end
-	end
-	if not S.autoEquip and not force then return end
-	if cur and Combat.isMelee(cur) then return end
-	if Combat.equipMelee() then return end
-	Combat.equipCat({"sword"})
+	pcall(function() h:EquipTool(want) end)
+	RT.equippedMode = mode
+	RT.lastEquipAt = now
+	return want
 end
 
 function Combat.buso()
 	if not S.autoHaki then return end
 	local c = Util.char()
-	if c and not c:FindFirstChild("HasBuso") and os.clock() - Combat.lastBuso > 1.2 then
-		Combat.lastBuso = os.clock()
+	if c and not c:FindFirstChild("HasBuso") and os.clock() - (RT.lastBusoAt or 0) > 1.2 then
+		RT.lastBusoAt = os.clock()
 		Net.comm("Buso")
 	end
 end
 
-function Combat.click()
-	if Svc.UIS:GetFocusedTextBox() then return end
+function Combat.aim(pos)
+	if not pos then return end
+	RT.aimLockPos = pos
 	pcall(function()
-		local c = Util.char()
-		local t = c and c:FindFirstChildOfClass("Tool")
-		if t then pcall(function() t:Activate() end) end
 		local cam = Svc.WS.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		Svc.VU:CaptureController()
-		Svc.VU:ClickButton1(Vector2.new(vp.X * 0.5, vp.Y * 0.5))
+		if cam and (pos - cam.CFrame.Position).Magnitude > 1 then
+			cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
+		end
 	end)
+end
+
+-- Non-blocking world click/tap (never stalls main loop or hijacks UI controls)
+function Combat.fireSafeTap(targetPos)
+	if Svc.UIS:GetFocusedTextBox() then return end
+	local now = os.clock()
+	if now - (RT.lastTapAt or 0) < 0.16 then return end
+	RT.lastTapAt = now
+	task.spawn(function()
+		pcall(function()
+			local cam = Svc.WS.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			local tx, ty = vp.X * 0.5, vp.Y * 0.42
+			if cam and targetPos then
+				local sp, onScr = cam:WorldToViewportPoint(targetPos)
+				if onScr then
+					tx = math.clamp(sp.X, vp.X * 0.25, vp.X * 0.72)
+					ty = math.clamp(sp.Y, vp.Y * 0.18, vp.Y * 0.65)
+				end
+			end
+			local sy = ty + Svc.GS:GetGuiInset().Y
+			Svc.VIM:SendMouseButtonEvent(tx, sy, 0, true, game, 1)
+			task.wait(0.02)
+			Svc.VIM:SendMouseButtonEvent(tx, sy, 0, false, game, 1)
+			Svc.VU:CaptureController()
+			Svc.VU:ClickButton1(Vector2.new(tx, ty))
+		end)
+	end)
+end
+
+function Combat.click()
+	Combat.fireSafeTap(RT.aimLockPos)
 end
 
 function Combat.pressKey(kc)
 	if Svc.UIS:GetFocusedTextBox() then return end
-	pcall(function()
-		Svc.VIM:SendKeyEvent(true, kc, false, game)
-		task.wait(0.03)
-		Svc.VIM:SendKeyEvent(false, kc, false, game)
+	task.spawn(function()
+		pcall(function()
+			Svc.VIM:SendKeyEvent(true, kc, false, game)
+			task.wait(0.03)
+			Svc.VIM:SendKeyEvent(false, kc, false, game)
+		end)
 	end)
 end
 
@@ -1479,14 +1408,6 @@ function Combat.findSkillBtn(letter)
 					if tl:find(tag, 1, true) or tl == low then return d end
 				end
 			end
-			if d.Parent and d.Parent:IsA("GuiObject") and d.Parent.Visible then
-				for _, sib in ipairs(d.Parent:GetChildren()) do
-					if sib:IsA("TextLabel") and sib.Visible then
-						local tl = sib.Text:lower()
-						if tl:find(tag, 1, true) or tl == low then return d end
-					end
-				end
-			end
 		end
 	end
 	return nil
@@ -1494,38 +1415,27 @@ end
 
 function Combat.tapBtn(btn)
 	if not btn then return false end
-	local ok = false
 	if ENV.firesignal then
 		pcall(function()
-			if btn.MouseButton1Down then pcall(ENV.firesignal, btn.MouseButton1Down); ok = true end
-			if btn.MouseButton1Click then pcall(ENV.firesignal, btn.MouseButton1Click); ok = true end
-			if btn.Activated then pcall(ENV.firesignal, btn.Activated); ok = true end
+			if btn.MouseButton1Down then pcall(ENV.firesignal, btn.MouseButton1Down) end
+			if btn.MouseButton1Click then pcall(ENV.firesignal, btn.MouseButton1Click) end
+			if btn.Activated then pcall(ENV.firesignal, btn.Activated) end
 			if btn.MouseButton1Up then pcall(ENV.firesignal, btn.MouseButton1Up) end
 		end)
 	end
-	pcall(function()
-		if btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
-			local inset = Svc.GS:GetGuiInset()
-			local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
-			local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + inset.Y
-			Svc.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-			task.wait(0.03)
-			Svc.VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-			ok = true
-		end
+	task.spawn(function()
+		pcall(function()
+			if btn.AbsoluteSize.X > 0 and btn.AbsoluteSize.Y > 0 then
+				local inset = Svc.GS:GetGuiInset()
+				local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
+				local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + inset.Y
+				Svc.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+				task.wait(0.025)
+				Svc.VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+			end
+		end)
 	end)
-	return ok
-end
-
-function Combat.aim(pos)
-	if not pos then return end
-	RT.aimLockPos = pos
-	pcall(function()
-		local cam = Svc.WS.CurrentCamera
-		if cam and (pos - cam.CFrame.Position).Magnitude > 1 then
-			cam.CFrame = CFrame.lookAt(cam.CFrame.Position, pos)
-		end
-	end)
+	return true
 end
 
 function Combat.skill(letter, aimPos)
@@ -1537,16 +1447,13 @@ function Combat.skill(letter, aimPos)
 	if kc then Combat.pressKey(kc) end
 end
 
--- محرك الضرب الخارق (Multi-Hit حتى 60 هدفاً + حماية دم الماستري + دعم Head)
-function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct, preferHead)
+function Combat.fireRegisterHit(folder, centerPos, radius, namePrefix, minHpFloorPct, preferHead)
 	local atk, hit = Net.resolve()
 	if not (atk and hit) then return false, false end
 	local interval = math.max(0.01, S.fastDelay or 0.015)
-	if os.clock() - Combat.lastHit < interval then return true, false end
-	local r = Util.root()
-	if not r or not folder then return false, false end
-	local center = centerPos or r.Position
-	local rad = radius or 95
+	if os.clock() - (RT.lastHitAt or 0) < interval then return true, false end
+	local r = Util.root(); if not r or not folder then return false, false end
+	local center, rad = centerPos or r.Position, radius or 95
 	local hits, primary, closest = {}, nil, math.huge
 	local lowPre = (not S.hitAllMobs and namePrefix and namePrefix ~= "") and namePrefix:lower() or nil
 	for _, m in ipairs(folder:GetChildren()) do
@@ -1554,10 +1461,7 @@ function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct, 
 			local h = m:FindFirstChildOfClass("Humanoid")
 			local part = (preferHead and m:FindFirstChild("Head")) or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Head") or m:FindFirstChildWhichIsA("BasePart", true)
 			if part and (not h or h.Health > 0) then
-				local allow = true
-				if minHpFloorPct and h and h.MaxHealth > 0 and (h.Health / h.MaxHealth * 100) <= minHpFloorPct then
-					allow = false
-				end
+				local allow = not (minHpFloorPct and h and h.MaxHealth > 0 and (h.Health / h.MaxHealth * 100) <= minHpFloorPct)
 				if allow then
 					local d = (part.Position - center).Magnitude
 					if d <= rad and (part.Position - r.Position).Magnitude <= 95 then
@@ -1570,7 +1474,7 @@ function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct, 
 		end
 	end
 	if primary and #hits > 0 then
-		Combat.lastHit = os.clock()
+		RT.lastHitAt = os.clock()
 		local ok = pcall(function()
 			atk:FireServer(0)
 			hit:FireServer(primary, hits)
@@ -1581,11 +1485,194 @@ function Combat.hitFolder(folder, centerPos, radius, namePrefix, minHpFloorPct, 
 end
 
 function Combat.hitEnemies(center, rad, pre, floorPct, preferHead)
-	return Combat.hitFolder(Util.enemies(), center, rad, pre, floorPct, preferHead)
+	return Combat.fireRegisterHit(Util.enemies(), center, rad, pre, floorPct, preferHead)
 end
 
 function Combat.hitSea(center, rad)
-	return Combat.hitFolder(Util.seaBeasts(), center, rad)
+	return Combat.fireRegisterHit(Util.seaBeasts(), center, rad, nil, nil, false)
+end
+
+function Combat.offset(mode, isGift)
+	if isGift then
+		return Vector3.new(0, 3.0, 2.0)
+	end
+	local h = S.farmHeight or 14
+	if mode == "فاكهة كلك" then
+		-- Safe hover above NPC melee reach with non-zero Z for crisp lookAt/aim
+		return Vector3.new(0, math.max(13, math.min(h, 18)), 2)
+	end
+	if mode == "جن" then
+		return Vector3.new(0, math.max(12, math.min(h, 16)), 8)
+	end
+	if S.farmMode == "تحت الوحش" then return Vector3.new(0, -h, 0) end
+	if S.farmMode == "خلف الوحش" then return Vector3.new(0, 4, h) end
+	return Vector3.new(0, h, 0)
+end
+
+-- High-speed single-owner Fruit M1 pipeline
+function Combat.fireFruitM1(aimPos, targetMob, giftInst, giftPart)
+	local r = Util.root(); if not r then return false end
+	local tool = Combat.equipMode("فاكهة كلك")
+	if not tool or not Combat.isFruit(tool) then
+		RT.fruitLastPipe = "no_fruit"
+		return false
+	end
+	if os.clock() - (RT.lastEquipAt or 0) < 0.12 then
+		return true -- let server acknowledge equip before firing
+	end
+	local now = os.clock()
+	local targetP = aimPos or RT.aimLockPos or (r.Position + r.CFrame.LookVector * 14)
+	Combat.aim(targetP)
+	local delta = targetP - r.Position
+	local dir = (delta.Magnitude > 0.05) and delta.Unit or r.CFrame.LookVector
+
+	-- Auto-probe HP drop to adapt part (Head <-> HRP) and tap fallback automatically
+	if targetMob and targetMob.Parent then
+		local mh = targetMob:FindFirstChildOfClass("Humanoid")
+		if mh and mh.Health > 0 then
+			if RT.fruitProbeMob ~= targetMob then
+				RT.fruitProbeMob = targetMob
+				RT.fruitProbeHP = mh.Health
+				RT.fruitProbeSince = now
+			elseif mh.Health < RT.fruitProbeHP - 0.1 then
+				RT.fruitLastDmgDelta = RT.fruitProbeHP - mh.Health
+				RT.fruitProbeHP = mh.Health
+				RT.fruitProbeSince = now
+				RT.fruitLastDmgAt = now
+				RT.fruitNeedsTap = false
+			elseif now - RT.fruitProbeSince >= 0.40 then
+				RT.fruitNeedsTap = true
+				RT.fruitUseHead = not RT.fruitUseHead
+				RT.fruitProbeSince = now
+			end
+		end
+	end
+
+	-- 1) Fast RegisterAttack + RegisterHit (with auto-toggled Head / HRP)
+	local hitOk = false
+	if not S.safeMode then
+		if giftInst and giftPart then
+			local atk, hit = Net.resolve()
+			if atk and hit then
+				local interval = math.max(0.015, S.fastDelay or 0.015)
+				if now - (RT.lastHitAt or 0) >= interval then
+					RT.lastHitAt = now
+					hitOk = pcall(function() atk:FireServer(0); hit:FireServer(giftPart, {{giftInst, giftPart}}) end)
+				else
+					hitOk = true
+				end
+			end
+		else
+			hitOk = Combat.hitEnemies(targetP, 95, RT.activeNameFilter, nil, RT.fruitUseHead)
+		end
+	end
+
+	-- 2) LeftClickRemote (fast burst 0.075s cycling combo 1..4)
+	local lcr = Combat.getFruitM1Remote(tool)
+	if now - (RT.lastFruitM1At or 0) >= math.max(0.075, S.fastDelay or 0.015) then
+		RT.lastFruitM1At = now
+		RT.fruitCombo = (RT.fruitCombo % 4) + 1
+		if lcr then
+			pcall(function() lcr:FireServer(dir, RT.fruitCombo) end)
+			RT.fruitLastPipe = RT.fruitNeedsTap and "LCR+RH+TAP" or ("LCR+" .. (RT.fruitUseHead and "HEAD" or "HRP"))
+		else
+			RT.fruitLastPipe = RT.fruitNeedsTap and "RH+TAP" or ("RH+" .. (RT.fruitUseHead and "HEAD" or "HRP"))
+		end
+		pcall(function() tool:Activate() end)
+	end
+
+	-- 3) firesignal(tool.Activated)
+	if ENV.firesignal and now - (RT.lastFruitActAt or 0) >= 0.10 then
+		RT.lastFruitActAt = now
+		pcall(function() if tool.Activated then ENV.firesignal(tool.Activated) end end)
+	end
+
+	-- 4) Non-blocking real screen tap when HP didn't drop or breaking gift boxes
+	if RT.fruitNeedsTap or (not lcr and not hitOk) or (giftInst ~= nil) then
+		Combat.fireSafeTap(targetP)
+	end
+	return true
+end
+
+-- Set the single-owner combat target/mode
+function Combat.setActive(mode, targetInst, aimPos, nameFilter, isGift, giftPart, floorPct)
+	RT.activeMode = mode or "بوكسات"
+	RT.activeTarget = targetInst
+	RT.activeAimPos = aimPos
+	RT.activeNameFilter = nameFilter
+	RT.activeIsGift = isGift and true or false
+	RT.activeGiftPart = giftPart
+	RT.activeFloorPct = floorPct
+	RT.activeContextAt = os.clock()
+end
+
+function Combat.clearActive()
+	RT.activeTarget = nil
+	RT.activeAimPos = nil
+	RT.activeNameFilter = nil
+	RT.activeIsGift = false
+	RT.activeGiftPart = nil
+	RT.activeFloorPct = nil
+	RT.modeFinishing = false
+	RT.masteryFinishing = false
+	RT.aimLockPos = nil
+end
+
+-- Called from ONE fast combat loop (zero competing EquipTool calls)
+function Combat.stepAttack()
+	if S.safeMode or not Util.alive() then return end
+	local r = Util.root(); if not r then return end
+	local activeFresh = (os.clock() - (RT.activeContextAt or 0)) < 0.8
+
+	if S.killAura then
+		local mode = RT.activeMode or S.farmWeaponMode or "بوكسات"
+		if mode == "جن" then return end
+		if mode == "فاكهة كلك" then
+			Combat.buso()
+			Combat.fireFruitM1(RT.activeAimPos or (r.Position + r.CFrame.LookVector * 14), RT.activeTarget, RT.activeIsGift and RT.activeTarget or nil, RT.activeGiftPart)
+			return
+		end
+		if RT.masteryFinishing or RT.modeFinishing then return end
+		local c = r.Position + (S.auraPrediction and (r.CFrame.LookVector * (S.auraRadius * 0.35)) or Vector3.zero)
+		Combat.buso()
+		if not Combat.hitEnemies(c, S.auraRadius, nil, RT.activeFloorPct) then Combat.click() end
+		return
+	end
+
+	if not S.fastAttack or not activeFresh then return end
+	local mode = RT.activeMode or "بوكسات"
+
+	if RT.activeIsGift and RT.activeTarget and RT.activeGiftPart then
+		Combat.buso()
+		if mode == "فاكهة كلك" or mode == "فاكهة" then
+			Combat.fireFruitM1(RT.activeAimPos, nil, RT.activeTarget, RT.activeGiftPart)
+		else
+			local atk, hit = Net.resolve()
+			if atk and hit and os.clock() - (RT.lastHitAt or 0) >= math.max(0.015, S.fastDelay or 0.015) then
+				RT.lastHitAt = os.clock()
+				pcall(function() atk:FireServer(0); hit:FireServer(RT.activeGiftPart, {{RT.activeTarget, RT.activeGiftPart}}) end)
+			end
+			Combat.fireSafeTap(RT.activeAimPos)
+		end
+		return
+	end
+
+	if mode == "فاكهة كلك" then
+		Combat.buso()
+		Combat.fireFruitM1(RT.activeAimPos, RT.activeTarget)
+	elseif mode == "جن" then
+		Combat.buso()
+		if RT.activeAimPos then Combat.aim(RT.activeAimPos) end
+		Combat.fireSafeTap(RT.activeAimPos)
+	elseif mode == "فاكهة" then
+		if not RT.modeFinishing then
+			Combat.buso()
+			Combat.hitEnemies(RT.activeAimPos or r.Position, 95, RT.activeNameFilter, S.masteryHealthPct or 22)
+		end
+	else
+		Combat.buso()
+		Combat.hitEnemies(RT.activeAimPos or r.Position, 95, RT.activeNameFilter, RT.activeFloorPct)
+	end
 end
 
 function Combat.isBoss(m)
@@ -1608,8 +1695,7 @@ end
 
 function Combat.findMob(name, refPos, maxDist, strict)
 	if not name or name == "" then return nil end
-	local ef = Util.enemies()
-	if not ef then return nil end
+	local ef = Util.enemies(); if not ef then return nil end
 	local origin = refPos or (Util.root() and Util.root().Position)
 	local low, be, de, ba, da = name:lower(), nil, math.huge, nil, math.huge
 	for _, m in ipairs(ef:GetChildren()) do
@@ -1618,11 +1704,8 @@ function Combat.findMob(name, refPos, maxDist, strict)
 			if h and hrp and h.Health > 0 then
 				local d = origin and (hrp.Position - origin).Magnitude or 0
 				if not maxDist or d <= maxDist then
-					if Combat.exactMob(m.Name, name) then
-						if d < de then de = d; be = m end
-					elseif not strict and m.Name:lower():find(low, 1, true) then
-						if d < da then da = d; ba = m end
-					end
+					if Combat.exactMob(m.Name, name) then if d < de then de = d; be = m end
+					elseif not strict and m.Name:lower():find(low, 1, true) then if d < da then da = d; ba = m end end
 				end
 			end
 		end
@@ -1631,8 +1714,7 @@ function Combat.findMob(name, refPos, maxDist, strict)
 end
 
 function Combat.nearestEnemy(refPos, maxDist)
-	local ef = Util.enemies()
-	if not ef then return nil end
+	local ef = Util.enemies(); if not ef then return nil end
 	local origin = refPos or (Util.root() and Util.root().Position)
 	local best, bd = nil, maxDist or math.huge
 	for _, m in ipairs(ef:GetChildren()) do
@@ -1647,15 +1729,12 @@ function Combat.nearestEnemy(refPos, maxDist)
 	return best
 end
 
--- تجميع الوحوش الذكي مع التحقق من ملكية الشبكة (Codex/Delta isnetworkowner)
 function Combat.bring(targetPos, filter, radius)
 	if not S.bringMobs or S.safeMode or not targetPos then return end
-	local r = Util.root()
-	if not r then return end
+	local r = Util.root(); if not r then return end
 	local pDist = (r.Position - targetPos).Magnitude
 	if pDist > 165 then return end
-	local ef = Util.enemies()
-	if not ef then return end
+	local ef = Util.enemies(); if not ef then return end
 	local rad = math.min(350, radius or S.bringRadius or 280)
 	local lowF = filter and filter:lower() or nil
 	if ENV.sethiddenproperty then
@@ -1694,217 +1773,13 @@ function Combat.bring(targetPos, filter, radius)
 	end
 end
 
-function Combat.offset(mode)
-	local h = S.farmHeight or 14
-	if mode == "فاكهة كلك" then
-		-- ارتفاع آمن فوق مدى ضربات الأعداء مع إزاحة أفقية بسيطة لثبات اتجاه lookAt والتصويب
-		return Vector3.new(0, math.max(13, math.min(h, 18)), 2)
-	end
-	if mode == "جن" then
-		return Vector3.new(0, math.max(12, math.min(h, 16)), 8)
-	end
-	if S.farmMode == "تحت الوحش" then return Vector3.new(0, -h, 0) end
-	if S.farmMode == "خلف الوحش" then return Vector3.new(0, 4, h) end
-	return Vector3.new(0, h, 0)
-end
-
-function Combat.safeTapWorld(targetPos)
-	if Svc.UIS:GetFocusedTextBox() then return end
-	pcall(function()
-		local cam = Svc.WS.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local tx, ty = vp.X * 0.5, vp.Y * 0.42
-		if cam and targetPos then
-			local sp, onScr = cam:WorldToViewportPoint(targetPos)
-			if onScr then
-				tx = math.clamp(sp.X, vp.X * 0.25, vp.X * 0.72)
-				ty = math.clamp(sp.Y, vp.Y * 0.18, vp.Y * 0.65)
-			end
-		end
-		local inset = Svc.GS:GetGuiInset()
-		local sy = ty + inset.Y
-		Svc.VIM:SendMouseButtonEvent(tx, sy, 0, true, game, 1)
-		task.wait(0.025)
-		Svc.VIM:SendMouseButtonEvent(tx, sy, 0, false, game, 1)
-		Svc.VU:CaptureController()
-		Svc.VU:ClickButton1(Vector2.new(tx, ty))
-	end)
-end
-
-function Combat.fruitClick(targetPos, nameFilter, giftInst, giftPart, targetMob)
-	local r = Util.root()
-	if not r then return false end
-	local tool = Combat.equipFruit()
-	if not tool then RT.fruitLastMode = "no_fruit_tool"; return false end
-	if targetPos then Combat.aim(targetPos) end
-	if os.clock() - (RT.lastEquipSwitchAt or 0) < 0.05 then
-		return true
-	end
-	local now = os.clock()
-	local aimP = targetPos or RT.aimLockPos or (r.Position + r.CFrame.LookVector * 14)
-	local delta = aimP - r.Position
-	local dir = (delta.Magnitude > 0.05) and delta.Unit or r.CFrame.LookVector
-
-	-- مراقبة نزول دم الهدف فعلياً لتحديد إن كانت الضربة تُسجَّل عبر الريموت أم تحتاج لمس/نقر فعلي
-	if targetMob and targetMob.Parent then
-		local mh = targetMob:FindFirstChildOfClass("Humanoid")
-		if mh and mh.Health > 0 then
-			if RT.fruitProbeMob ~= targetMob then
-				RT.fruitProbeMob = targetMob
-				RT.fruitProbeHP = mh.Health
-				RT.fruitProbeSince = now
-			elseif mh.Health < RT.fruitProbeHP - 0.1 then
-				RT.fruitLastDmgDelta = RT.fruitProbeHP - mh.Health
-				RT.fruitProbeHP = mh.Health
-				RT.fruitProbeSince = now
-				RT.fruitLastDmgAt = now
-				RT.fruitNeedsTap = false
-			elseif now - RT.fruitProbeSince >= 0.45 then
-				RT.fruitNeedsTap = true
-			end
-		end
-	end
-
-	-- 1) RegisterAttack + RegisterHit (باستخدام Head أولاً للفواكه مثل Light و Ice و Buddha)
-	local hitOk = false
-	if not S.safeMode then
-		if giftInst and giftPart then
-			local atk, hit = Net.resolve()
-			if atk and hit then
-				local interval = math.max(0.015, S.fastDelay or 0.015)
-				if now - Combat.lastHit >= interval then
-					Combat.lastHit = now
-					hitOk = pcall(function()
-						atk:FireServer(0)
-						hit:FireServer(giftPart, {{giftInst, giftPart}})
-					end)
-				else
-					hitOk = true
-				end
-			end
-		else
-			hitOk = Combat.hitEnemies(aimP, 95, nameFilter, nil, true)
-		end
-	end
-
-	-- 2) LeftClickRemote (للفواكه التي تملك M1 ريموت مثل Light/Kitsune/Gas/Yeti/Ice)
-	local lcr = Combat.getFruitM1Remote(tool)
-	local m1Gap = math.max(0.10, S.fastDelay or 0.015)
-	if now - (RT.lastFruitClick or 0) >= m1Gap then
-		RT.lastFruitClick = now
-		RT.fruitCombo = (RT.fruitCombo % 4) + 1
-		if lcr then
-			RT.fruitLastMode = "LCR+RH"
-			pcall(function() lcr:FireServer(dir, RT.fruitCombo) end)
-		elseif hitOk then
-			RT.fruitLastMode = "RH+ACT"
-		else
-			RT.fruitLastMode = "ACT+TAP"
-		end
-		pcall(function() tool:Activate() end)
-	end
-
-	-- 3) firesignal(tool.Activated) للأدوات المربوطة بحدث Activated على الجوال
-	if ENV.firesignal and now - (RT.lastFruitSignal or 0) >= 0.14 then
-		RT.lastFruitSignal = now
-		pcall(function()
-			if tool.Activated then ENV.firesignal(tool.Activated) end
-		end)
-	end
-
-	-- 4) بديل النقر/اللمس الحقيقي تلقائياً إذا لم ينقص دم الهدف خلال 0.45s أو عند غياب الريموت
-	if (RT.fruitNeedsTap or (not lcr and not hitOk) or (giftInst ~= nil)) and now - (RT.lastVUClick or 0) >= 0.22 then
-		RT.lastVUClick = now
-		if RT.fruitNeedsTap then RT.fruitLastMode = (lcr and "LCR+TAP" or "RH+TAP") end
-		Combat.safeTapWorld(aimP)
-	end
-	return (lcr ~= nil) or hitOk or RT.fruitNeedsTap
-end
-
-function Combat.equipForMode(mode)
-	local m = mode or "بوكسات"
-	if S.weapon ~= "auto" and S.weapon ~= "" and m == "بوكسات" then
-		local t = Util.getTool(S.weapon)
-		local h = Util.hum()
-		if t and h then pcall(function() h:EquipTool(t) end); RT.lastEquipSwitchAt = os.clock(); return true end
-	end
-	if m == "سيوف" then
-		return Combat.equipCat({"sword"})
-	elseif m == "فاكهة كلك" then
-		return Combat.equipFruit() ~= nil
-	elseif m == "جن" then
-		return Combat.equipCat({"gun"})
-	else
-		return Combat.equipMelee()
-	end
-end
-
-function Combat.applyAttackForMode(targetPos, mode, hpPct, nameFilter, targetMob)
-	local m = mode or "بوكسات"
-	RT.activeCombatMode = m
-	Combat.buso()
-
-	if m == "سيوف" then
-		RT.modeFinishing = false
-		Combat.equipCat({"sword"})
-		if S.safeMode or not Combat.hitEnemies(targetPos, 95, nameFilter) then
-			if os.clock() - (RT.lastVUClick or 0) >= 0.2 then RT.lastVUClick = os.clock(); Combat.click() end
-		end
-	elseif m == "فاكهة كلك" then
-		RT.modeFinishing = false
-		Combat.fruitClick(targetPos, nameFilter, nil, nil, targetMob)
-	elseif m == "جن" then
-		RT.modeFinishing = false
-		Combat.equipCat({"gun"})
-		Combat.aim(targetPos)
-		if os.clock() - (RT.lastVUClick or 0) >= math.max(0.12, S.fastDelay) then
-			RT.lastVUClick = os.clock()
-			Combat.click()
-		end
-		if os.clock() - Combat.lastSkill > math.max(0.25, S.skillDelay) then
-			Combat.lastSkill = os.clock()
-			if S.masteryZ then Combat.skill("Z", targetPos) end
-			if S.masteryX then Combat.skill("X", targetPos) end
-		end
-	elseif m == "فاكهة" then
-		if (hpPct or 100) > (S.masteryHealthPct or 22) then
-			RT.modeFinishing = false
-			Combat.equipMelee()
-			if S.safeMode then
-				if os.clock() - (RT.lastVUClick or 0) >= 0.2 then RT.lastVUClick = os.clock(); Combat.click() end
-			else
-				Combat.hitEnemies(targetPos, 95, nameFilter, S.masteryHealthPct or 22)
-			end
-		else
-			RT.modeFinishing = true
-			Combat.equipFruit()
-			Combat.aim(targetPos)
-			if os.clock() - Combat.lastSkill > math.max(0.2, S.skillDelay) then
-				Combat.lastSkill = os.clock()
-				if S.masteryZ then Combat.skill("Z", targetPos) end
-				if S.masteryX then Combat.skill("X", targetPos) end
-				if S.masteryC then Combat.skill("C", targetPos) end
-				if S.masteryV then Combat.skill("V", targetPos) end
-				if S.masteryF then Combat.skill("F", targetPos) end
-			end
-			Combat.fruitClick(targetPos, nameFilter, nil, nil, targetMob)
-		end
-	else
-		RT.modeFinishing = false
-		Combat.equipForMode("بوكسات")
-		if S.safeMode or not Combat.hitEnemies(targetPos, 95, nameFilter) then
-			if os.clock() - (RT.lastVUClick or 0) >= 0.2 then RT.lastVUClick = os.clock(); Combat.click() end
-		end
-	end
-end
-
 function Combat.attackMob(mob, customY, stopCheck, modeOverride)
 	if not mob or not mob.Parent then return end
 	local hrp, h = mob:FindFirstChild("HumanoidRootPart"), mob:FindFirstChildOfClass("Humanoid")
 	local r = Util.root()
 	if not hrp or not h or h.Health <= 0 or not r then return end
 	local mode = modeOverride or S.farmWeaponMode or "بوكسات"
-	local off = customY and Vector3.new(0, customY, 0) or Combat.offset(mode)
+	local off = customY and Vector3.new(0, customY, 0) or Combat.offset(mode, false)
 	local tPos = hrp.Position + off
 	if (r.Position - tPos).Magnitude > 28 then
 		RT.isHover = false
@@ -1915,85 +1790,137 @@ function Combat.attackMob(mob, customY, stopCheck, modeOverride)
 			local nr = Util.root()
 			return nr and (nr.Position - (chrp.Position + off)).Magnitude <= 22
 		end)
-		if stopCheck and stopCheck() then Nav.stopHover(); return end
+		if stopCheck and stopCheck() then Nav.stopHover(); Combat.clearActive(); return end
 		if not mob.Parent or h.Health <= 0 then return end
 	end
-	local cHrp = mob:FindFirstChild("HumanoidRootPart")
-	local ch = mob:FindFirstChildOfClass("Humanoid")
+	local cHrp, ch = mob:FindFirstChild("HumanoidRootPart"), mob:FindFirstChildOfClass("Humanoid")
 	if not cHrp or not ch or ch.Health <= 0 then return end
 	RT.hoverPos = cHrp.Position + off
 	RT.lookTarget = cHrp.Position
 	RT.aimLockPos = cHrp.Position
 	RT.isHover = true
 	local pct = ch.MaxHealth > 0 and (ch.Health / ch.MaxHealth * 100) or 100
-	Combat.applyAttackForMode(cHrp.Position, mode, pct, S.hitAllMobs and nil or mob.Name, mob)
+	local nf = S.hitAllMobs and nil or mob.Name
+
+	if mode == "فاكهة" then
+		if pct > (S.masteryHealthPct or 22) then
+			RT.modeFinishing = false
+			Combat.setActive("فاكهة", mob, cHrp.Position, nf, false, nil, S.masteryHealthPct or 22)
+			Combat.equipMode("بوكسات")
+			Combat.buso()
+			Combat.hitEnemies(cHrp.Position, 95, nf, S.masteryHealthPct or 22)
+		else
+			RT.modeFinishing = true
+			Combat.setActive("فاكهة", mob, cHrp.Position, nf, false, nil, nil)
+			Combat.equipMode("فاكهة_إنهاء")
+			Combat.buso()
+			if os.clock() - (RT.lastSkillAt or 0) > math.max(0.2, S.skillDelay) then
+				RT.lastSkillAt = os.clock()
+				if S.masteryZ then Combat.skill("Z", cHrp.Position) end
+				if S.masteryX then Combat.skill("X", cHrp.Position) end
+				if S.masteryC then Combat.skill("C", cHrp.Position) end
+				if S.masteryV then Combat.skill("V", cHrp.Position) end
+				if S.masteryF then Combat.skill("F", cHrp.Position) end
+			end
+			Combat.fireFruitM1(cHrp.Position, mob)
+		end
+	elseif mode == "فاكهة كلك" then
+		RT.modeFinishing = false
+		Combat.setActive("فاكهة كلك", mob, cHrp.Position, nf, false, nil, nil)
+		Combat.buso()
+		Combat.fireFruitM1(cHrp.Position, mob)
+	elseif mode == "جن" then
+		RT.modeFinishing = false
+		Combat.setActive("جن", mob, cHrp.Position, nf, false, nil, nil)
+		Combat.equipMode("جن")
+		Combat.buso()
+		Combat.aim(cHrp.Position)
+		Combat.fireSafeTap(cHrp.Position)
+		if os.clock() - (RT.lastSkillAt or 0) > math.max(0.25, S.skillDelay) then
+			RT.lastSkillAt = os.clock()
+			if S.masteryZ then Combat.skill("Z", cHrp.Position) end
+			if S.masteryX then Combat.skill("X", cHrp.Position) end
+		end
+	else
+		RT.modeFinishing = false
+		Combat.setActive(mode, mob, cHrp.Position, nf, false, nil, nil)
+		Combat.equipMode(mode)
+		Combat.buso()
+		if not Combat.hitEnemies(cHrp.Position, 95, nf) then
+			Combat.fireSafeTap(cHrp.Position)
+		end
+	end
 end
 
--- الهجوم على صندوق هدية شغّال عن قرب (مطابق لهدايا الجزر الملوّنة ذات النجوم)
 function Combat.attackGiftTarget(giftInst, giftPart, stopCheck)
 	if not giftInst or not giftInst.Parent or not giftPart or not giftPart.Parent then return false end
-	local r = Util.root()
-	if not r then return false end
+	local r = Util.root(); if not r then return false end
 	local mode = S.farmWeaponMode or "بوكسات"
 	if mode == "فاكهة" then mode = "فاكهة كلك" end
-	local off = Vector3.new(0, 3.5, 2)
+	local off = Combat.offset(mode, true)
 	local tPos = giftPart.Position + off
-	if (r.Position - tPos).Magnitude > 14 then
+	if (r.Position - tPos).Magnitude > 12 then
 		RT.isHover = false
 		Nav.goTo(tPos, S.tweenSpeed, function()
 			if stopCheck and stopCheck() then return true end
 			if not giftInst.Parent or not giftPart.Parent then return true end
 			local nr = Util.root()
-			return nr and (nr.Position - tPos).Magnitude <= 10
+			return nr and (nr.Position - tPos).Magnitude <= 9
 		end)
-		if stopCheck and stopCheck() then Nav.stopHover(); return false end
+		if stopCheck and stopCheck() then Nav.stopHover(); Combat.clearActive(); return false end
 		if not giftInst.Parent or not giftPart.Parent then return false end
 	end
 	RT.hoverPos = tPos
 	RT.lookTarget = giftPart.Position
 	RT.aimLockPos = giftPart.Position
 	RT.isHover = true
-	RT.aimLockPos = giftPart.Position
-	RT.isHover = true
+	Combat.setActive(mode, giftInst, giftPart.Position, nil, true, giftPart, nil)
 	Combat.buso()
 	if mode == "فاكهة كلك" then
-		Combat.fruitClick(giftPart.Position, nil, giftInst, giftPart)
+		Combat.fireFruitM1(giftPart.Position, nil, giftInst, giftPart)
 	else
-		Combat.equipForMode(mode)
+		Combat.equipMode(mode)
 		local atk, hit = Net.resolve()
-		if atk and hit then
-			local interval = math.max(0.015, S.fastDelay or 0.015)
-			if os.clock() - Combat.lastHit >= interval then
-				Combat.lastHit = os.clock()
-				pcall(function()
-					atk:FireServer(0)
-					hit:FireServer(giftPart, {{giftInst, giftPart}})
-				end)
-			end
+		if atk and hit and os.clock() - (RT.lastHitAt or 0) >= math.max(0.015, S.fastDelay or 0.015) then
+			RT.lastHitAt = os.clock()
+			pcall(function() atk:FireServer(0); hit:FireServer(giftPart, {{giftInst, giftPart}}) end)
 		end
-		Combat.aim(giftPart.Position)
-		if os.clock() - (RT.lastVUClick or 0) >= 0.22 then
-			RT.lastVUClick = os.clock()
-			Combat.click()
-		end
+		Combat.fireSafeTap(giftPart.Position)
 	end
-	if giftInst:FindFirstChildWhichIsA("TouchTransmitter", true) then
-		Nav.touch(giftPart, true)
-	end
+	if giftInst:FindFirstChildWhichIsA("TouchTransmitter", true) then Nav.touch(giftPart, true) end
 	local pr = giftInst:FindFirstChildWhichIsA("ProximityPrompt", true)
 	if pr and pr.Enabled then Nav.prompt(pr) end
-	if giftInst:FindFirstChildWhichIsA("ClickDetector", true) then
-		Nav.clicks(giftInst)
-	end
+	if giftInst:FindFirstChildWhichIsA("ClickDetector", true) then Nav.clicks(giftInst) end
 	return true
 end
 
--- ===================== 8) نظام المهام والموجات (كاشف v31.0.2) =====================
+function Combat.diagFruit()
+	local ft = Combat.findToolForMode("فاكهة كلك")
+	local atk, hit = Net.resolve()
+	local lines = {
+		string.format("Mode=%s Equip=%s Pipe=%s Tap=%s Head=%s ΔHP=%.1f", tostring(RT.activeMode), tostring(RT.equippedMode), tostring(RT.fruitLastPipe), tostring(RT.fruitNeedsTap), tostring(RT.fruitUseHead), RT.fruitLastDmgDelta or 0),
+		string.format("NetAtk=%s NetHit=%s", atk and atk.Name or "nil", hit and hit.Name or "nil"),
+	}
+	if ft then
+		local rems = {}
+		for _, d in ipairs(ft:GetDescendants()) do
+			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then rems[#rems + 1] = d.Name end
+		end
+		local lcr = Combat.getFruitM1Remote(ft)
+		lines[#lines + 1] = string.format("Fruit=%s ToolTip=%s LCR=%s Remotes=[%s]", ft.Name, Combat.toolCat(ft), lcr and lcr.Name or "none", table.concat(rems, ","))
+	else
+		lines[#lines + 1] = "Fruit=NOT_FOUND"
+	end
+	local txt = table.concat(lines, "\n")
+	if ENV.setclipboard then pcall(ENV.setclipboard, txt) end
+	return txt
+end
+
+-- ===================== 8) Quest & Wave Engine (v31.0.2) =====================
 local Quest = {}
 
 function Quest.forLevel(lv)
-	local list = DB.Quests[SEA]
-	if not list then return nil end
+	local list = DB.Quests[SEA]; if not list then return nil end
 	for _, q in ipairs(list) do if lv >= q.min and lv <= q.max then return q end end
 	return list[#list]
 end
@@ -2017,8 +1944,7 @@ local function isIgnoredGui(obj, pg)
 end
 
 function Quest.detect()
-	local pg = lp:FindFirstChild("PlayerGui")
-	if not pg then return false, "" end
+	local pg = lp:FindFirstChild("PlayerGui"); if not pg then return false, "" end
 	local ref = RT.questLabelRef
 	if ref and ref.Parent and ref:IsDescendantOf(pg) and isGuiChainVisible(ref) then
 		local t = tostring(ref.Text or "")
@@ -2030,28 +1956,23 @@ function Quest.detect()
 	local main = pg:FindFirstChild("Main")
 	local leg = main and main:FindFirstChild("Quest")
 	if leg and leg:IsA("GuiObject") and leg.Visible and isGuiChainVisible(leg) then
-		local c = leg:FindFirstChild("Container")
-		local qt = c and c:FindFirstChild("QuestTitle")
-		local lbl = qt and qt:FindFirstChild("Title")
-		if lbl and lbl:IsA("TextLabel") and lbl.Text ~= "" then
-			RT.questLabelRef = lbl; return true, tostring(lbl.Text)
-		end
+		local best = ""
 		for _, d in ipairs(leg:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Visible and d.Text ~= "" then
-				local tl = d.Text:lower()
-				if d.Text:match("%(%d+%s*/%s*%d+%)") or tl:find("defeat", 1, true) or tl:find("kill", 1, true) then
-					RT.questLabelRef = d; return true, tostring(d.Text)
-				end
+			if d:IsA("TextLabel") and d.Visible and #tostring(d.Text) > 3 then
+				local t = tostring(d.Text)
+				if t:match("%(%d+%s*/%s*%d+%)") or t:lower():find("defeat", 1, true) then RT.questLabelRef = d; return true, t end
+				if best == "" then best = t end
 			end
 		end
-		return true, ""
+		return true, best
 	end
 	for _, d in ipairs(pg:GetDescendants()) do
 		if d:IsA("TextLabel") and d.Visible and not isIgnoredGui(d, pg) then
 			local t = tostring(d.Text or "")
-			if t ~= "" and t:match("%(%d+%s*/%s*%d+%)") and isGuiChainVisible(d) then
+			if #t >= 8 and #t <= 140 then
 				local tl = t:lower()
-				if not tl:find("mastery", 1, true) and not tl:find("xp", 1, true) then
+				if (tl:find("defeat", 1, true) or tl:find("kill", 1, true) or tl:find("slay", 1, true))
+					and (t:match("%(%d+%s*/%s*%d+%)") or t:match("%d+%s*/%s*%d+")) and isGuiChainVisible(d) then
 					RT.questLabelRef = d; return true, t
 				end
 			end
@@ -2060,175 +1981,133 @@ function Quest.detect()
 	return false, ""
 end
 
-function Quest.visible()
-	local ok, v = pcall(Quest.detect)
-	return ok and v
+function Quest.visible() local v = Quest.detect(); return v end
+function Quest.matches(mobName)
+	local vis, txt = Quest.detect(); if not vis or not mobName or mobName == "" then return false end
+	local clean = mobName:gsub("%s*%[.-%]%s*", ""):lower()
+	local stem = clean:gsub("s$", "")
+	local low = txt:lower()
+	return low:find(clean, 1, true) ~= nil or (#stem >= 4 and low:find(stem, 1, true) ~= nil)
 end
 
-function Quest.titleMatches(title, mob)
-	local function norm(s)
-		return tostring(s or ""):lower():gsub("posessed", "possessed"):gsub("[^%w%s]", " "):gsub("%s+", " ")
-	end
-	local nt, nm = norm(title), norm(mob)
-	if nt == "" or nm == "" then return true end
-	if nt:find(nm, 1, true) then return true end
-	local sg = nm:gsub("ies$", "y"):gsub("es$", ""):gsub("s$", "")
-	if #sg >= 3 and nt:find(sg, 1, true) then return true end
-	local wc = 0
-	for w in string.gmatch(nm, "%S+") do
-		if #w >= 3 then
-			wc = wc + 1
-			local ws = w:gsub("ies$", "y"):gsub("es$", ""):gsub("s$", "")
-			if not nt:find(ws, 1, true) then return false end
-		end
-	end
-	return wc > 0
+function Quest.reset()
+	RT.qs.id, RT.qs.index, RT.qs.mob, RT.qs.acceptedAt, RT.qs.goneSince = nil, nil, nil, 0, nil
 end
 
-function Quest.nearestNPC(pos, maxDist)
+function Quest.findNpcPos(q)
+	local mobP = Util.vec(q.mobPos or q.npcPos)
 	local nf = Svc.WS:FindFirstChild("NPCs")
-	if not nf or not pos then return nil end
-	local best, bd = nil, maxDist or 220
-	for _, m in ipairs(nf:GetChildren()) do
-		if m:IsA("Model") then
-			local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true)
-			if p then
-				local d, nl = (p.Position - pos).Magnitude, m.Name:lower()
-				if d < bd and (nl:find("quest", 1, true) or nl:find("giver", 1, true) or nl:find("adventurer", 1, true) or nl:find("villager", 1, true) or nl:find("keeper", 1, true) or nl:find("mayor", 1, true) or nl:find("neptune", 1, true) or nl:find("marine", 1, true) or nl:find("mole", 1, true) or nl:find("freezeburg", 1, true) or nl:find("crew", 1, true) or d < 40) then
-					bd = d; best = p.Position
-				end
+	if nf and mobP then
+		local best, bd = nil, 2400
+		for _, n in ipairs(nf:GetChildren()) do
+			if n:IsA("Model") and n.Name:lower():find("quest", 1, true) then
+				local p = n:FindFirstChild("HumanoidRootPart") or n:FindFirstChildWhichIsA("BasePart", true)
+				if p then local d = (p.Position - mobP).Magnitude; if d < bd then bd = d; best = p.Position + Vector3.new(0, 4, 0) end end
 			end
 		end
+		if best then return best end
 	end
-	return best
+	return Util.vec(q.npcPos or q.mobPos)
 end
 
-function Quest.aliveMobs(mobName, refPos, maxDist)
-	local ef = Util.enemies()
-	if not ef then return {} end
-	local out = {}
-	for _, m in ipairs(ef:GetChildren()) do
-		if m:IsA("Model") and Combat.exactMob(m.Name, mobName) then
-			local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
-			if h and h.Health > 0 and hrp then
-				local d = refPos and (hrp.Position - refPos).Magnitude or 0
-				if not maxDist or d <= maxDist then out[#out + 1] = {m = m, hrp = hrp, d = d} end
-			end
+function Quest.ensure(q, isRunning)
+	local now = os.clock()
+	local vis, qt = Quest.detect()
+	local bracketChanged = (RT.qs.id ~= nil and (RT.qs.id ~= q.id or RT.qs.index ~= q.index))
+	if vis then
+		RT.qs.goneSince = nil
+		if RT.qs.id == nil then
+			if Quest.matches(q.mob) then RT.qs.id, RT.qs.index, RT.qs.mob, RT.qs.acceptedAt = q.id, q.index, q.mob, now; return false end
+			if not RT.qs.lastMobText then RT.qs.lastMobText = qt end
+			return false
 		end
+		if not bracketChanged then return false end
+		if now - (RT.qs.acceptedAt or 0) < 2.5 then return false end
+		pcall(function() Net.comm("AbandonQuest") end)
+		Quest.reset(); task.wait(0.25)
+	elseif RT.qs.id ~= nil then
+		if not RT.qs.goneSince then RT.qs.goneSince = now; return false end
+		if now - RT.qs.goneSince < 0.85 then return false end
+		Quest.reset()
 	end
-	return out
+	if now < (RT.qs.bypassUntil or 0) then return false end
+	if now - (RT.qs.lastAttempt or 0) < 1.2 then return true end
+	RT.qs.lastAttempt = now
+	local npcP = Quest.findNpcPos(q)
+	local r = Util.root()
+	if npcP and r and (r.Position - npcP).Magnitude > 22 then
+		Nav.stopHover()
+		Nav.goTo(npcP + Vector3.new(0, 3, 0), S.tweenSpeed, function() return not isRunning() or Quest.visible() end)
+		if not isRunning() then return true end
+	end
+	Net.comm("StartQuest", q.id, q.index)
+	local t0 = os.clock()
+	while os.clock() - t0 < 0.9 do
+		if not isRunning() then return true end
+		if Quest.visible() then
+			RT.qs.id, RT.qs.index, RT.qs.mob, RT.qs.acceptedAt, RT.qs.goneSince, RT.qs.failCount = q.id, q.index, q.mob, os.clock(), nil, 0
+			return false
+		end
+		task.wait(0.1)
+	end
+	RT.qs.failCount = (RT.qs.failCount or 0) + 1
+	if RT.qs.failCount >= 3 then RT.qs.failCount = 0; RT.qs.bypassUntil = os.clock() + 15; return false end
+	return true
 end
 
 function Quest.spawns(mobName, refPos, maxDist)
+	local list, low = {}, mobName:lower()
 	local wo = Svc.WS:FindFirstChild("_WorldOrigin")
-	local sp = wo and wo:FindFirstChild("EnemySpawns")
-	local list = {}
-	if not sp or not mobName then return list end
-	local lim = maxDist or 3000
-	for _, part in ipairs(sp:GetChildren()) do
-		if part:IsA("BasePart") and Combat.exactMob(part.Name, mobName) then
-			if not refPos or (part.Position - refPos).Magnitude <= lim then list[#list + 1] = part.Position end
+	local es = wo and wo:FindFirstChild("EnemySpawns")
+	if es then
+		for _, sp in ipairs(es:GetChildren()) do
+			if sp:IsA("BasePart") and sp.Name:lower():find(low, 1, true) and (not refPos or (sp.Position - refPos).Magnitude <= (maxDist or 3000)) then
+				list[#list + 1] = sp.Position
+			end
 		end
 	end
 	return list
 end
 
-function Quest.ensure(q, isActiveFn)
-	local r = Util.root()
-	if not r then return false end
-	local qs = RT.qs
-	if RT.lastMobName ~= q.mob then
-		RT.lastMobName, RT.lastMobPos, RT.lastKilledPos, RT.currentMob = q.mob, nil, nil, nil
-		table.clear(RT.waveSet)
-		RT.spawnPatrolIdx, qs.failCount, qs.bypassUntil, qs.goneSince = 0, 0, 0, nil
-	end
-	local vis, title = Quest.detect()
-	if S.autoQuest and not vis and os.clock() > qs.bypassUntil then
-		Nav.stopHover()
-		if not qs.goneSince then qs.goneSince = os.clock() end
-		if os.clock() - qs.goneSince >= 0.85 and os.clock() - qs.lastAttempt >= 2.2 then
-			local npcT = Util.vec(q.npcPos or q.mobPos)
-			if npcT then
-				if (npcT - r.Position).Magnitude > 20 then
-					if not Nav.goTo(npcT, S.tweenSpeed, function() return not isActiveFn() or not S.autoQuest or Quest.visible() end) then
-						return true
-					end
-				end
-				if Quest.visible() then qs.goneSince = nil; qs.failCount = 0; return true end
-				local exact = Quest.nearestNPC(npcT, 180)
-				if exact and (exact - r.Position).Magnitude > 8 then
-					Nav.goTo(exact + Vector3.new(0, 3, 0), S.tweenSpeed, function() return not isActiveFn() or not S.autoQuest or Quest.visible() end)
-				end
-			end
-			if isActiveFn() and S.autoQuest and not Quest.visible() then
-				qs.lastAttempt = os.clock()
-				Net.comm("StartQuest", q.id, q.index)
-				local t0, okAcc = os.clock(), false
-				while os.clock() - t0 < 0.9 do
-					if not isActiveFn() or not S.autoQuest then return true end
-					if Quest.visible() then okAcc = true; break end
-					task.wait(0.05)
-				end
-				if okAcc then
-					qs.id, qs.index, qs.mob, qs.acceptedAt, qs.goneSince, qs.failCount = q.id, q.index, q.mob, os.clock(), nil, 0
-				else
-					qs.failCount = qs.failCount + 1
-					if qs.failCount >= 2 then qs.bypassUntil = os.clock() + 15; qs.failCount = 0 end
-				end
+function Quest.aliveMobs(mobName, refPos, maxDist)
+	local list, ef = {}, Util.enemies()
+	if not ef then return list end
+	local low, md = mobName:lower(), maxDist or 4500
+	for _, m in ipairs(ef:GetChildren()) do
+		if m:IsA("Model") and (Combat.exactMob(m.Name, mobName) or m.Name:lower():find(low, 1, true)) then
+			local hrp, h = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChildOfClass("Humanoid")
+			if hrp and h and h.Health > 0 and (not refPos or (hrp.Position - refPos).Magnitude <= md) then
+				list[#list + 1] = {m = m, hrp = hrp, h = h}
 			end
 		end
-		return true
 	end
-	if vis then
-		qs.goneSince, qs.failCount = nil, 0
-		if not qs.id then
-			qs.id, qs.index, qs.mob = q.id, q.index, q.mob
-			if qs.acceptedAt == 0 then qs.acceptedAt = os.clock() end
-		end
-	end
-	if S.autoQuest and vis and os.clock() - qs.acceptedAt > 2.5 then
-		local wrongB = (qs.id ~= nil and (qs.id ~= q.id or qs.index ~= q.index))
-		if title ~= "" and not Quest.titleMatches(title, q.mob) and (wrongB or os.clock() - qs.lastAttempt > 3.0) then
-			Nav.stopHover()
-			qs.lastAttempt = os.clock()
-			Net.comm("AbandonQuest")
-			RT.questLabelRef, qs.id, qs.index, qs.mob, qs.acceptedAt, qs.goneSince = nil, nil, nil, nil, 0, os.clock() - 0.85
-			task.wait(0.2)
-			return true
-		end
-	end
-	return false
+	return list
 end
 
-function Quest.lockedWaveMob(mobName, qAnchor)
-	local r = Util.root()
-	if not r then return nil end
-	local function aliveMatch(m)
-		if not m or not m.Parent or not m:IsA("Model") then return false end
-		local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
-		return h ~= nil and h.Health > 0 and hrp ~= nil and Combat.exactMob(m.Name, mobName)
-	end
+function Quest.lockedWaveMob(mobName, questAnchor)
+	local r = Util.root(); if not r then return nil end
+	local prefer = RT.lastKilledPos or RT.lastMobPos or questAnchor or r.Position
 	local cur = RT.currentMob
-	if cur and aliveMatch(cur) then return cur end
-	if cur then
-		if RT.lastMobPos then RT.lastKilledPos = RT.lastMobPos end
-		RT.waveSet[cur] = nil
-		RT.currentMob = nil
-	end
-	local prefer = RT.lastKilledPos or r.Position
-	local bw, bwd, dead = nil, math.huge, {}
-	for m in pairs(RT.waveSet) do
-		if aliveMatch(m) then
-			local d = (m.HumanoidRootPart.Position - prefer).Magnitude
-			if d < bwd then bwd = d; bw = m end
-		else
-			dead[#dead + 1] = m
+	if cur and cur.Parent then
+		local h, hrp = cur:FindFirstChildOfClass("Humanoid"), cur:FindFirstChild("HumanoidRootPart")
+		if h and hrp and h.Health > 0 and (Combat.exactMob(cur.Name, mobName) or cur.Name:lower():find(mobName:lower(), 1, true)) then
+			return cur
 		end
+		if hrp then RT.lastKilledPos = hrp.Position end
+		RT.currentMob = nil; RT.waveSet[cur] = nil
 	end
-	for _, k in ipairs(dead) do RT.waveSet[k] = nil end
+	local bw, bwd = nil, math.huge
+	for m in pairs(RT.waveSet) do
+		if m and m.Parent then
+			local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
+			if h and hrp and h.Health > 0 and (Combat.exactMob(m.Name, mobName) or m.Name:lower():find(mobName:lower(), 1, true)) then
+				local d = (hrp.Position - prefer).Magnitude
+				if d < bwd then bwd = d; bw = m end
+			else RT.waveSet[m] = nil end
+		else RT.waveSet[m] = nil end
+	end
 	if bw then RT.currentMob = bw; return bw end
-	local now = Quest.aliveMobs(mobName, qAnchor, 4500)
-	if #now == 0 then now = Quest.aliveMobs(mobName, prefer, 4500) end
+	local now = Quest.aliveMobs(mobName, questAnchor, 4500)
 	if #now == 0 then return nil end
 	table.clear(RT.waveSet)
 	local bn, bnd = nil, math.huge
@@ -2241,12 +2120,11 @@ function Quest.lockedWaveMob(mobName, qAnchor)
 	return bn
 end
 
--- ===================== 9) دوال الموارد والفواكه والبوسات =====================
+-- ===================== 9) World, Transparency-Safe Gifts & Candy (Sea 1/2/3) =====================
 local World = {}
 
 function World.nearestFruit(filter)
-	local r = Util.root()
-	if not r then return nil, nil end
+	local r = Util.root(); if not r then return nil, nil end
 	local lowF = (filter and filter ~= "") and filter:lower() or nil
 	local bf, bh, bd = nil, nil, math.huge
 	for _, v in ipairs(Svc.WS:GetChildren()) do
@@ -2263,53 +2141,48 @@ end
 
 function World.storeFruit(tool)
 	if not tool then return false end
-	local orig = nil
-	pcall(function() orig = tool:GetAttribute("OriginalName") end)
+	local orig = nil; pcall(function() orig = tool:GetAttribute("OriginalName") end)
 	local clean = tool.Name:gsub(" Fruit", "")
 	local cands = {}
 	if orig and orig ~= "" then cands[#cands + 1] = tostring(orig) end
-	cands[#cands + 1] = clean .. "-" .. clean
-	cands[#cands + 1] = clean
-	cands[#cands + 1] = tool.Name
+	cands[#cands + 1] = clean .. "-" .. clean; cands[#cands + 1] = clean; cands[#cands + 1] = tool.Name
 	for _, id in ipairs(cands) do if Net.comm("StoreFruit", id, tool) then return true end end
 	return false
 end
 
 function World.nearestChest(maxDist)
-	local r = Util.root()
-	if not r then return nil end
+	local r = Util.root(); if not r then return nil end
 	local best, bd = nil, maxDist or 6500
-	local function okChest(p)
+	local function okC(p)
 		if not p or not p:IsA("BasePart") or not p.Parent or p.Transparency >= 1 then return false end
-		local u = RT.visitedChests[p]
-		return not u or os.clock() >= u
+		local u = RT.visitedChests[p]; return not u or os.clock() >= u
 	end
 	local cm = Svc.WS:FindFirstChild("ChestModels")
-	if cm then
-		for _, d in ipairs(cm:GetDescendants()) do
-			if okChest(d) then
-				local dist = (d.Position - r.Position).Magnitude
-				if dist < bd then bd = dist; best = d end
-			end
-		end
-	end
+	if cm then for _, d in ipairs(cm:GetDescendants()) do if okC(d) then local dist = (d.Position - r.Position).Magnitude; if dist < bd then bd = dist; best = d end end end end
 	if not best then
-		local map = Svc.WS:FindFirstChild("Map")
-		if map then
-			for _, d in ipairs(map:GetDescendants()) do
-				if d:IsA("BasePart") and d.Name:lower():find("chest", 1, true) and okChest(d) then
-					if d:FindFirstChildOfClass("TouchTransmitter") ~= nil or d.Transparency < 1 then
-						local dist = (d.Position - r.Position).Magnitude
-						if dist < bd then bd = dist; best = d end
-					end
-				end
-			end
+		local mp = Svc.WS:FindFirstChild("Map")
+		if mp then for _, d in ipairs(mp:GetDescendants()) do if d:IsA("BasePart") and d.Name:lower():find("chest", 1, true) and okC(d) then local dist = (d.Position - r.Position).Magnitude; if dist < bd then bd = dist; best = d end end end end
+	end
+	return best
+end
+
+-- Transparency-safe part resolver: never drops gifts whose HumanoidRootPart/Hitbox is invisible
+function World.findVisiblePart(inst)
+	if not inst or not inst.Parent then return nil end
+	if inst:IsA("BasePart") then return inst.Transparency < 0.95 and inst or nil end
+	local best, bestVol = nil, -1
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("BasePart") and d.Transparency < 0.95 then
+			local nm = d.Name:lower()
+			if nm ~= "humanoidrootpart" and nm ~= "hitbox" then
+				local v = d.Size.X * d.Size.Y * d.Size.Z
+				if v > bestVol then bestVol = v; best = d end
+			elseif not best then best = d end
 		end
 	end
 	return best
 end
 
--- فحص الهدايا الشغّالة فقط (لمعان / مؤثرات / إضاءة / دم حي / تفاعل فعلي) وتجاهل الديكور والحاويات
 local function isGiftInactiveState(inst)
 	for _, attr in ipairs({"Opened", "Claimed", "Collected", "Disabled", "IsOpened", "IsClaimed"}) do
 		local ok, val = pcall(function() return inst:GetAttribute(attr) end)
@@ -2348,11 +2221,10 @@ local function isGiftName(name)
 	local nl = name:lower()
 	if nl:find("tree", 1, true) or nl:find("decor", 1, true) or nl:find("sign", 1, true)
 		or nl:find("npc", 1, true) or nl:find("shop", 1, true) or nl:find("stand", 1, true)
-		or nl:find("spawn", 1, true) or nl:find("folder", 1, true) or nl:find("island", 1, true)
-		or nl:find("zone", 1, true) or nl:find("area", 1, true) or nl:find("thief", 1, true)
-		or nl:find("goon", 1, true) or nl:find("snowman", 1, true) or nl:find("elf", 1, true) then
-		return false
-	end
+		or nl:find("folder", 1, true) or nl:find("island", 1, true) or nl:find("zone", 1, true)
+		or nl:find("area", 1, true) or nl:find("thief", 1, true) or nl:find("goon", 1, true)
+		or nl:find("snowman", 1, true) or nl:find("elf", 1, true) or nl:find("spawns", 1, true)
+		or nl:find("locations", 1, true) then return false end
 	return nl:find("gift", 1, true) or nl:find("present", 1, true)
 		or nl:find("xmas", 1, true) or nl:find("christmas", 1, true)
 		or nl:find("holiday", 1, true) or nl:find("wrapped", 1, true)
@@ -2368,9 +2240,7 @@ local function isGenericBoxName(name)
 		or nl:find("textbox", 1, true) or nl:find("checkbox", 1, true) or nl:find("wall", 1, true)
 		or nl:find("floor", 1, true) or nl:find("roof", 1, true) or nl:find("door", 1, true)
 		or nl:find("shop", 1, true) or nl:find("quest", 1, true) or nl:find("ammo", 1, true)
-		or nl:find("sign", 1, true) or nl:find("decor", 1, true) or nl:find("tree", 1, true) then
-		return false
-	end
+		or nl:find("sign", 1, true) or nl:find("decor", 1, true) or nl:find("tree", 1, true) then return false end
 	return nl == "box" or nl == "package" or nl == "drop" or nl:find("giftbox", 1, true)
 		or nl:find("lootbox", 1, true) or nl:find("mysterybox", 1, true) or nl:find("crate", 1, true)
 end
@@ -2379,14 +2249,9 @@ local function isGiftSizeValid(inst, part)
 	if not part or not part:IsA("BasePart") then return false end
 	if inst:IsA("Model") then
 		local ok, _, sz = pcall(function() return inst:GetBoundingBox() end)
-		if ok and sz then
-			local maxD = math.max(sz.X, sz.Y, sz.Z)
-			if maxD < 0.8 or maxD > 22 then return false end
-		end
+		if ok and sz then local md = math.max(sz.X, sz.Y, sz.Z); if md < 0.8 or md > 22 then return false end end
 	else
-		local sz = part.Size
-		local maxD = math.max(sz.X, sz.Y, sz.Z)
-		if maxD < 0.8 or maxD > 20 then return false end
+		local sz = part.Size; local md = math.max(sz.X, sz.Y, sz.Z); if md < 0.8 or md > 20 then return false end
 	end
 	return true
 end
@@ -2395,43 +2260,39 @@ local function isGiftContainer(inst)
 	if inst:IsA("Folder") then return true end
 	local nl = inst.Name:lower()
 	if nl == "gifts" or nl == "presents" or nl == "giftboxes" or nl == "presentboxes"
-		or nl == "giftdrop" or nl == "presentdrop" or nl == "holidayboxes" or nl == "christmasgifts" then
-		return true
-	end
-	local matchChildren = 0
+		or nl == "giftdrop" or nl == "presentdrop" or nl == "holidayboxes" or nl == "christmasgifts" then return true end
+	local m = 0
 	for _, ch in ipairs(inst:GetChildren()) do
 		if ch:IsA("Model") and (isGiftName(ch.Name) or isGenericBoxName(ch.Name)) then
-			matchChildren = matchChildren + 1
-			if matchChildren >= 2 then return true end
+			m = m + 1; if m >= 2 then return true end
 		end
 	end
 	return false
 end
 
-function World.hasActiveGiftSignal(inst, part)
+function World.hasActiveGiftSignal(inst)
 	if not inst or not inst.Parent then return false end
 	if isGiftInactiveState(inst) then return false end
-	if part and part:IsA("BasePart") and part.Transparency >= 0.95 then return false end
+	local visP = World.findVisiblePart(inst)
+	if not visP then return false end
 	local h = inst:FindFirstChildOfClass("Humanoid")
-	if h then
-		return h.Health > 0
-	end
+	if h then return h.Health > 0, visP end
 	for _, d in ipairs(inst:GetDescendants()) do
-		if d:IsA("ParticleEmitter") and d.Enabled then return true
-		elseif d:IsA("Sparkles") and d.Enabled then return true
-		elseif d:IsA("Fire") and d.Enabled then return true
-		elseif d:IsA("Beam") and d.Enabled then return true
-		elseif (d:IsA("PointLight") or d:IsA("SurfaceLight") or d:IsA("SpotLight")) and d.Enabled and d.Brightness > 0 then return true
-		elseif d:IsA("Highlight") and d.Enabled then return true
-		elseif d:IsA("SelectionBox") and d.Visible then return true
-		elseif d:IsA("Trail") and d.Enabled then return true
-		elseif d:IsA("ProximityPrompt") and d.Enabled and d.MaxActivationDistance > 0 then return true
-		elseif d:IsA("ClickDetector") and d.MaxActivationDistance > 0 then return true
-		elseif d:IsA("TouchTransmitter") then return true
-		elseif d:IsA("BillboardGui") and d.Enabled then return true
+		if (d:IsA("ParticleEmitter") or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Beam") or d:IsA("Highlight") or d:IsA("Trail") or d:IsA("BillboardGui")) and d.Enabled then
+			return true, visP
+		elseif d:IsA("SelectionBox") and d.Visible then
+			return true, visP
+		elseif (d:IsA("PointLight") or d:IsA("SurfaceLight") or d:IsA("SpotLight")) and d.Enabled and d.Brightness > 0 then
+			return true, visP
+		elseif d:IsA("ProximityPrompt") and d.Enabled and d.MaxActivationDistance > 0 then
+			return true, visP
+		elseif d:IsA("ClickDetector") and d.MaxActivationDistance > 0 then
+			return true, visP
+		elseif d:IsA("TouchTransmitter") then
+			return true, visP
 		end
 	end
-	return false
+	return false, nil
 end
 
 local function isCandyName(name)
@@ -2439,14 +2300,12 @@ local function isCandyName(name)
 	if nl:find("cane", 1, true) or nl:find("tree", 1, true) or nl:find("decor", 1, true)
 		or nl:find("sign", 1, true) or nl:find("npc", 1, true) or nl:find("shop", 1, true)
 		or nl:find("island", 1, true) or nl:find("land", 1, true) or nl:find("pirate", 1, true)
-		or nl:find("rebel", 1, true) or nl:find("pole", 1, true) then
-		return false
-	end
+		or nl:find("rebel", 1, true) or nl:find("pole", 1, true) then return false end
 	return nl:find("candy", 1, true) ~= nil
 end
 
 local DIRECT_GIFT_FOLDERS = {
-	"PresentSpawnLocations", "PresentDrop", "Presents", "Gifts",
+	"PresentSpawnLocations", "PresentSpawns", "PresentDrop", "Presents", "Gifts",
 	"GiftBoxes", "ChristmasGifts", "HolidayGifts", "HolidayBoxes",
 	"EventObjects", "WorldEvents", "SpawnedGifts", "Ornaments", "Stockings",
 }
@@ -2455,149 +2314,99 @@ local GIFT_TAGS = {
 	"CandyGift", "CandyBox", "EventGift", "XmasGift", "HolidayBox",
 	"SparkleGift", "BreakableGift", "WrappedGift",
 }
-local DIRECT_CANDY_FOLDERS = {
-	"ObtainableCandy", "Candy", "CandyDrops", "Candies",
-}
-local DIRECT_EVENT_ISLANDS = {
-	"North Pole", "Christmas Island", "Winter Island", "Santa Island",
-}
+local DIRECT_CANDY_FOLDERS = {"ObtainableCandy", "Candy", "CandyDrops", "Candies"}
+local DIRECT_EVENT_ISLANDS = {"North Pole", "Christmas Island", "Winter Island", "Santa Island"}
 
-local function evaluateGiftInst(ch, out, seenSet, allowGeneric)
-	if not ch or not ch.Parent or seenSet[ch] then return false end
+local function evalGift(ch, out, seen)
+	if not ch or not ch.Parent or seen[ch] then return false end
 	local nm = ch.Name
-	local isNamed = isGiftName(nm)
-	if not isNamed and not (allowGeneric and isGenericBoxName(nm)) then return false end
+	if not isGiftName(nm) and not isGenericBoxName(nm) then return false end
 	if isGiftContainer(ch) then return false end
 	if ch:IsA("BasePart") and ch.Parent and ch.Parent:IsA("Model")
 		and (isGiftName(ch.Parent.Name) or isGenericBoxName(ch.Parent.Name))
-		and not isGiftContainer(ch.Parent) then
-		return false
-	end
-	local p = ch:IsA("BasePart") and ch or (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChildWhichIsA("BasePart", true))
-	if not (p and p:IsA("BasePart") and World.hasActiveGiftSignal(ch, p)) then return false end
-	if not ch:FindFirstChildOfClass("Humanoid") and not isGiftSizeValid(ch, p) then return false end
-	seenSet[ch] = true
-	out[#out + 1] = {inst = ch, part = p, isMob = (ch:FindFirstChildOfClass("Humanoid") ~= nil)}
+		and not isGiftContainer(ch.Parent) then return false end
+	local active, visP = World.hasActiveGiftSignal(ch)
+	if not active or not visP then return false end
+	if not ch:FindFirstChildOfClass("Humanoid") and not isGiftSizeValid(ch, visP) then return false end
+	seen[ch] = true
+	out[#out + 1] = {inst = ch, part = visP, isMob = (ch:FindFirstChildOfClass("Humanoid") ~= nil)}
 	return true
 end
 
-local function evaluateCandyInst(ch, out, seenSet)
-	if not ch or not ch.Parent or seenSet[ch] then return false end
-	if ch:IsA("Folder") or ch:IsA("Tool") then return false end
-	local p = ch:IsA("BasePart") and ch or ch:FindFirstChildWhichIsA("BasePart", true)
-	if not p or p.Transparency >= 0.95 then return false end
-	local hasPickup = p:FindFirstChildOfClass("TouchTransmitter") ~= nil
-		or ch:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
+local function evalCandy(ch, out, seen)
+	if not ch or not ch.Parent or seen[ch] or ch:IsA("Folder") or ch:IsA("Tool") then return false end
+	local p = World.findVisiblePart(ch); if not p then return false end
+	local hasPickup = ch:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
 		or ch:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
 		or ch:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
 	if not hasPickup then return false end
-	seenSet[ch] = true
-	out[#out + 1] = {inst = ch, part = p}
-	return true
+	seen[ch] = true; out[#out + 1] = {inst = ch, part = p}; return true
 end
 
-local function scanShallowFolder(root, maxDepth, giftsOut, candiesOut, seenG, seenC)
+local function scanShallow(root, maxDepth, gOut, cOut, sG, sC)
 	if not root then return end
-	local q = {{node = root, depth = 0}}
-	local head, count = 1, 0
-	while head <= #q and count < 400 do
-		local item = q[head]; head = head + 1; count = count + 1
-		for _, ch in ipairs(item.node:GetChildren()) do
+	local q, head, cnt = {{node = root, depth = 0}}, 1, 0
+	while head <= #q and cnt < 500 do
+		local it = q[head]; head = head + 1; cnt = cnt + 1
+		for _, ch in ipairs(it.node:GetChildren()) do
 			if ch:IsA("Model") or ch:IsA("BasePart") then
-				if isGiftName(ch.Name) then
-					evaluateGiftInst(ch, giftsOut, seenG)
-				elseif isCandyName(ch.Name) then
-					evaluateCandyInst(ch, candiesOut, seenC)
-				end
+				if isGiftName(ch.Name) or isGenericBoxName(ch.Name) then evalGift(ch, gOut, sG)
+				elseif isCandyName(ch.Name) then evalCandy(ch, cOut, sC) end
 			end
-			if item.depth < maxDepth and (ch:IsA("Folder") or ch:IsA("Model")) and ch.Name ~= "Characters" and ch.Name ~= "BFL_ESP" then
-				q[#q + 1] = {node = ch, depth = item.depth + 1}
+			if it.depth < maxDepth and (ch:IsA("Folder") or ch:IsA("Model")) and ch.Name ~= "Characters" and ch.Name ~= "BFL_ESP" then
+				q[#q + 1] = {node = ch, depth = it.depth + 1}
 			end
 		end
 	end
 end
 
--- مسح سريع جداً للمجلدات المباشرة (< 0.2ms بدون أي تعليق، مع كاش 0.25 ثانية)
-local _fastGiftAt, _fastGifts, _fastCandies = 0, {}, {}
+local _fastGiftAt, _fastG, _fastC = 0, {}, {}
 function World.scanFastGiftSources(ignoreCache)
-	if not ignoreCache and os.clock() - _fastGiftAt < 0.25 then
-		return _fastGifts, _fastCandies
-	end
-	local gifts, candies = {}, {}
-	local seenG, seenC = {}, {}
-
+	if not ignoreCache and os.clock() - _fastGiftAt < 0.25 then return _fastG, _fastC end
+	local g, c, sG, sC = {}, {}, {}, {}
 	local ef = Util.enemies()
-	if ef then
-		for _, m in ipairs(ef:GetChildren()) do
-			if m:IsA("Model") and isGiftName(m.Name) then
-				evaluateGiftInst(m, gifts, seenG, true)
-			end
-		end
-	end
+	if ef then for _, m in ipairs(ef:GetChildren()) do if m:IsA("Model") and isGiftName(m.Name) then evalGift(m, g, sG) end end end
 	if Svc.CS then
 		for _, tag in ipairs(GIFT_TAGS) do
 			local okT, list = pcall(function() return Svc.CS:GetTagged(tag) end)
 			if okT and type(list) == "table" then
 				for _, inst in ipairs(list) do
-					if inst and inst:IsDescendantOf(Svc.WS) and not seenG[inst] then
-						local p = inst:IsA("BasePart") and inst or (inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChildWhichIsA("BasePart", true))
-						if p and World.hasActiveGiftSignal(inst, p) then
-							seenG[inst] = true
-							gifts[#gifts + 1] = {inst = inst, part = p, isMob = (inst:FindFirstChildOfClass("Humanoid") ~= nil)}
-						end
+					if inst and inst:IsDescendantOf(Svc.WS) and not sG[inst] then
+						local act, vp = World.hasActiveGiftSignal(inst)
+						if act and vp then sG[inst] = true; g[#g + 1] = {inst = inst, part = vp, isMob = (inst:FindFirstChildOfClass("Humanoid") ~= nil)} end
 					end
 				end
 			end
 		end
 	end
-	for _, fn in ipairs(DIRECT_GIFT_FOLDERS) do
-		local f = Svc.WS:FindFirstChild(fn)
-		if f then scanShallowFolder(f, 2, gifts, candies, seenG, seenC) end
-	end
+	for _, fn in ipairs(DIRECT_GIFT_FOLDERS) do local f = Svc.WS:FindFirstChild(fn); if f then scanShallow(f, 2, g, c, sG, sC) end end
+	for _, fn in ipairs(DIRECT_CANDY_FOLDERS) do local f = Svc.WS:FindFirstChild(fn); if f then for _, ch in ipairs(f:GetChildren()) do evalCandy(ch, c, sC) end end end
 	local wo = Svc.WS:FindFirstChild("_WorldOrigin")
 	if wo then
 		for _, ch in ipairs(wo:GetChildren()) do
 			local cn = ch.Name
 			if cn ~= "Locations" and cn ~= "PlayerSpawns" and cn ~= "Foam" then
-				if isGiftName(cn) or isGenericBoxName(cn) then
-					evaluateGiftInst(ch, gifts, seenG, true)
-				elseif ch:IsA("Folder") and (cn:lower():find("gift", 1, true) or cn:lower():find("present", 1, true) or cn:lower():find("holiday", 1, true) or cn:lower():find("xmas", 1, true)) then
-					scanShallowFolder(ch, 2, gifts, candies, seenG, seenC)
+				if isGiftName(cn) or isGenericBoxName(cn) then evalGift(ch, g, sG)
+				elseif ch:IsA("Folder") and (cn:lower():find("gift", 1, true) or cn:lower():find("present", 1, true) or cn:lower():find("xmas", 1, true) or cn:lower():find("holiday", 1, true)) then
+					scanShallow(ch, 2, g, c, sG, sC)
 				end
 			end
 		end
 	end
 	for _, ch in ipairs(Svc.WS:GetChildren()) do
 		if ch:IsA("Model") or ch:IsA("BasePart") then
-			if isGiftName(ch.Name) or isGenericBoxName(ch.Name) then
-				evaluateGiftInst(ch, gifts, seenG, true)
-			elseif isCandyName(ch.Name) then
-				evaluateCandyInst(ch, candies, seenC)
-			end
-		end
-	end
-	for _, fn in ipairs(DIRECT_CANDY_FOLDERS) do
-		local f = Svc.WS:FindFirstChild(fn)
-		if f then
-			for _, ch in ipairs(f:GetChildren()) do
-				evaluateCandyInst(ch, candies, seenC)
-			end
+			if isGiftName(ch.Name) or isGenericBoxName(ch.Name) then evalGift(ch, g, sG)
+			elseif isCandyName(ch.Name) then evalCandy(ch, c, sC) end
 		end
 	end
 	local mp = Svc.WS:FindFirstChild("Map")
-	if mp then
-		for _, isl in ipairs(DIRECT_EVENT_ISLANDS) do
-			local f = mp:FindFirstChild(isl)
-			if f then scanShallowFolder(f, 3, gifts, candies, seenG, seenC) end
-		end
-	end
-	_fastGiftAt, _fastGifts, _fastCandies = os.clock(), gifts, candies
-	return gifts, candies
+	if mp then for _, isl in ipairs(DIRECT_EVENT_ISLANDS) do local f = mp:FindFirstChild(isl); if f then scanShallow(f, 3, g, c, sG, sC) end end end
+	_fastGiftAt, _fastG, _fastC = os.clock(), g, c
+	return g, c
 end
 
 function World.findGiftEventMob(maxDist)
-	local ef = Util.enemies()
-	local r = Util.root()
+	local ef, r = Util.enemies(), Util.root()
 	if not ef or not r then return nil end
 	local best, bd = nil, maxDist or 12000
 	for _, m in ipairs(ef:GetChildren()) do
@@ -2612,70 +2421,38 @@ function World.findGiftEventMob(maxDist)
 	return best
 end
 
-function World.dumpGiftDiagnostics()
-	local r = Util.root()
-	local out = {string.format("SEA=%d PlaceId=%d Pos=%s", SEA, game.PlaceId, r and string.format("%.0f,%.0f,%.0f", r.Position.X, r.Position.Y, r.Position.Z) or "?")}
-	local ef = Util.enemies()
-	local mobHits = {}
-	if ef then
-		for _, m in ipairs(ef:GetChildren()) do
-			if m:IsA("Model") and (isGiftEventMobName(m.Name) or isGiftName(m.Name)) then
-				mobHits[#mobHits + 1] = m.Name
-			end
-		end
-	end
-	out[#out + 1] = "EventMobs(" .. #mobHits .. "): " .. table.concat(mobHits, ", ")
-	local fg, fc = World.scanFastGiftSources(true)
-	out[#out + 1] = string.format("FastGifts=%d CachedGifts=%d Candies=%d", #fg, #RT.giftCandidates, math.max(#fc, #RT.candyCandidates))
-	if r then
-		local near, checked = {}, 0
-		for _, d in ipairs(Svc.WS:GetDescendants()) do
-			checked = checked + 1
-			if checked > 25000 or #near >= 10 then break end
-			if (d:IsA("Sparkles") and d.Enabled) or (d:IsA("ParticleEmitter") and d.Enabled) or (d:IsA("Highlight") and d.Enabled) then
-				local par = d.Parent
-				if par and par:IsA("BasePart") and (par.Position - r.Position).Magnitude <= 350 then
-					local mdl = (par.Parent and par.Parent:IsA("Model") and par.Parent ~= Svc.WS and par.Parent.Name ~= "Map") and par.Parent or par
-					local pnm = mdl.Parent and mdl.Parent.Name or "?"
-					local sz = par.Size
-					if math.max(sz.X, sz.Y, sz.Z) <= 20 and mdl.Name ~= lp.Name then
-						near[#near + 1] = string.format("%s/%s(%s %.1fx%.1f %s)", pnm, mdl.Name, mdl.ClassName, sz.X, sz.Y, d.ClassName)
-					end
-				end
-			end
-		end
-		out[#out + 1] = "NearSparkle(" .. #near .. "): " .. table.concat(near, " | ")
-	end
-	local txt = table.concat(out, "\n")
-	if ENV.setclipboard then pcall(ENV.setclipboard, txt) end
-	return txt, #fg + #RT.giftCandidates, math.max(#fc, #RT.candyCandidates), #mobHits
-end
-
--- ماسح خلفي متدرّج ذكي يغطي البحر 1/2/3 بدون تجميد الهاتف (yield كل 300 عنصر، حتى 90,000 عنصر)
-function World.startGiftScanIfNeeded(force)
+-- Nearest-island-first chunked background scanner (zero freeze, waits cleanly before patrol moves on)
+function World.startGiftScan(force)
 	if RT.giftScanRunning then return end
-	if not force and os.clock() - (RT.lastGiftScan or 0) < 3.5 then return end
+	if not force and os.clock() - (RT.lastGiftScan or 0) < 3.0 then return end
 	RT.giftScanRunning = true
 	RT.lastGiftScan = os.clock()
 	task.spawn(function()
 		local ok, err = pcall(function()
-			local gifts, candies = World.scanFastGiftSources(true)
-			local seenG, seenC = {}, {}
-			for _, g in ipairs(gifts) do seenG[g.inst] = true end
-			for _, c in ipairs(candies) do seenC[c.inst] = true end
+			local g, c = World.scanFastGiftSources(true)
+			local sG, sC = {}, {}
+			for _, it in ipairs(g) do sG[it.inst] = true end
+			for _, it in ipairs(c) do sC[it.inst] = true end
 
-			local ef = Util.enemies()
-			local cam = Svc.WS.CurrentCamera
-			local myChar = Util.char()
+			local ef, cam, myChar, r = Util.enemies(), Svc.WS.CurrentCamera, Util.char(), Util.root()
 			local mp = Svc.WS:FindFirstChild("Map")
-			local roots = {}
-			if mp then roots[#roots + 1] = mp end
 			local wo = Svc.WS:FindFirstChild("_WorldOrigin")
+			local roots = {}
+			-- Sort Map islands nearest-first so the island you are on is scanned immediately!
+			if mp and r then
+				local isls = {}
+				for _, ch in ipairs(mp:GetChildren()) do
+					local p = ch:IsA("BasePart") and ch or ch:FindFirstChildWhichIsA("BasePart", true)
+					isls[#isls + 1] = {inst = ch, d = p and (p.Position - r.Position).Magnitude or 1e9}
+				end
+				table.sort(isls, function(a, b) return a.d < b.d end)
+				for _, it in ipairs(isls) do roots[#roots + 1] = it.inst end
+			elseif mp then roots[#roots + 1] = mp end
 			if wo then roots[#roots + 1] = wo end
 			roots[#roots + 1] = Svc.WS
 
 			local scanned, aborted = 0, false
-			for rIdx, rf in ipairs(roots) do
+			for _, rf in ipairs(roots) do
 				if aborted or RT.stopped or (not force and not (S.autoGiftBoxes or S.autoChristmas or S.espGifts)) then break end
 				local q, head = {rf}, 1
 				while head <= #q and scanned < 90000 and not aborted do
@@ -2685,9 +2462,7 @@ function World.startGiftScanIfNeeded(force)
 						scanned = scanned + 1
 						if scanned % 300 == 0 then
 							task.wait()
-							if RT.stopped or (not force and not (S.autoGiftBoxes or S.autoChristmas or S.espGifts)) then
-								aborted = true; break
-							end
+							if RT.stopped or (not force and not (S.autoGiftBoxes or S.autoChristmas or S.espGifts)) then aborted = true; break end
 						end
 						local nm = ch.Name
 						local nl = nm:lower()
@@ -2700,111 +2475,121 @@ function World.startGiftScanIfNeeded(force)
 							or (rf == Svc.WS and ((mp and ch == mp) or (wo and ch == wo)))
 						if not skip then
 							if ch:IsA("Model") or ch:IsA("BasePart") then
-								if isGiftName(nm) or isGenericBoxName(nm) then
-									evaluateGiftInst(ch, gifts, seenG, true)
-								elseif isCandyName(nm) then
-									evaluateCandyInst(ch, candies, seenC)
-								end
+								if isGiftName(nm) or isGenericBoxName(nm) then evalGift(ch, g, sG)
+								elseif isCandyName(nm) then evalCandy(ch, c, sC) end
 							end
-							if ch:IsA("Folder") or ch:IsA("Model") then
-								q[#q + 1] = ch
-							end
+							if ch:IsA("Folder") or ch:IsA("Model") then q[#q + 1] = ch end
 						end
 					end
 				end
 			end
-			RT.giftCandidates = gifts
-			RT.candyCandidates = candies
+			RT.giftCandidates = g
+			RT.candyCandidates = c
+			RT.scanDoneAt = os.clock()
 		end)
 		if not ok then warn("BFLegend [GiftScan]:", err) end
 		RT.giftScanRunning = false
 	end)
 end
 
--- اختيار أقرب هدية شغّالة بدون أي تعليق (O(cache))
 function World.findActiveGift(maxDist)
-	local r = Util.root()
-	if not r then return nil, nil, false end
-	local bestInst, bestPart, bestIsMob, bestD = nil, nil, false, maxDist or 6500
+	local r = Util.root(); if not r then return nil, nil, false end
+	local bestI, bestP, bestM, bestD = nil, nil, false, maxDist or 12000
 	local now = os.clock()
-
-	-- 1) فحص سريع فوري لمجلدات الهدايا المباشرة والوحوش
 	local fastG = World.scanFastGiftSources()
 	for _, it in ipairs(fastG) do
 		local ch, p = it.inst, it.part
 		if ch and ch.Parent and p and p.Parent then
-			local untilT = RT.visitedGifts[ch]
-			if not untilT or now >= untilT then
+			local u = RT.visitedGifts[ch]
+			if not u or now >= u then
 				local d = (p.Position - r.Position).Magnitude
-				if d < bestD then
-					bestD, bestInst, bestPart, bestIsMob = d, ch, p, it.isMob
-				end
+				if d < bestD then bestD, bestI, bestP, bestM = d, ch, p, it.isMob end
 			end
 		end
 	end
-	if bestInst then return bestInst, bestPart, bestIsMob end
-
-	-- 2) قراءة النتائج المخزّنة من الماسح الخلفي المتدرّج وإعادة التحقق الفوري
+	if bestI then return bestI, bestP, bestM end
 	for _, it in ipairs(RT.giftCandidates) do
 		local ch, p = it.inst, it.part
 		if ch and ch.Parent and p and p.Parent then
-			local untilT = RT.visitedGifts[ch]
-			if (not untilT or now >= untilT) and World.hasActiveGiftSignal(ch, p) then
-				local d = (p.Position - r.Position).Magnitude
-				if d < bestD then
-					bestD, bestInst, bestPart, bestIsMob = d, ch, p, (ch:FindFirstChildOfClass("Humanoid") ~= nil)
+			local u = RT.visitedGifts[ch]
+			if not u or now >= u then
+				local act, vp = World.hasActiveGiftSignal(ch)
+				if act and vp then
+					local d = (vp.Position - r.Position).Magnitude
+					if d < bestD then bestD, bestI, bestP, bestM = d, ch, vp, (ch:FindFirstChildOfClass("Humanoid") ~= nil) end
 				end
 			end
 		end
 	end
-
-	if not bestInst then
-		World.startGiftScanIfNeeded(false)
-	end
-	return bestInst, bestPart, bestIsMob
+	if not bestI then World.startGiftScan(false) end
+	return bestI, bestP, bestM
 end
 
 function World.findCandyDrop(maxDist)
-	local r = Util.root()
-	if not r then return nil, nil end
-	local bestInst, bestPart, bestD = nil, nil, maxDist or 6500
-	local now = os.clock()
+	local r = Util.root(); if not r then return nil, nil end
+	local bestI, bestP, bestD, now = nil, nil, maxDist or 12000, os.clock()
 	local _, fastC = World.scanFastGiftSources()
-	local function check(list)
+	for _, list in ipairs({fastC, RT.candyCandidates}) do
 		for _, it in ipairs(list) do
 			local ch, p = it.inst, it.part
 			if ch and ch.Parent and p and p.Parent and p.Transparency < 0.95 then
-				local untilT = RT.visitedGifts[ch]
-				if not untilT or now >= untilT then
+				local u = RT.visitedGifts[ch]
+				if not u or now >= u then
 					local d = (p.Position - r.Position).Magnitude
-					if d < bestD then bestD, bestInst, bestPart = d, ch, p end
+					if d < bestD then bestD, bestI, bestP = d, ch, p end
 				end
 			end
 		end
+		if bestI then break end
 	end
-	check(fastC)
-	if not bestInst then check(RT.candyCandidates) end
-	return bestInst, bestPart
+	return bestI, bestP
 end
 
 function World.findGiftGuardMob(centerPos, radius)
 	if not centerPos then return nil end
-	local ef = Util.enemies()
-	if not ef then return nil end
-	local best, bd = nil, radius or 175
+	local ef = Util.enemies(); if not ef then return nil end
+	local best, bd = nil, radius or 190
 	for _, m in ipairs(ef:GetChildren()) do
 		if m:IsA("Model") and not isGiftName(m.Name) then
 			local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
 			if h and h.Health > 0 and hrp then
 				local d = (hrp.Position - centerPos).Magnitude
-				if d <= bd then
-					bd = d
-					best = m
-				end
+				if d <= bd then bd = d; best = m end
 			end
 		end
 	end
 	return best
+end
+
+function World.dumpGiftDiagnostics()
+	local r = Util.root()
+	local out = {string.format("SEA=%d PlaceId=%d Pos=%s", SEA, game.PlaceId, r and string.format("%.0f,%.0f,%.0f", r.Position.X, r.Position.Y, r.Position.Z) or "?")}
+	local ef, mobHits = Util.enemies(), {}
+	if ef then for _, m in ipairs(ef:GetChildren()) do if m:IsA("Model") and (isGiftEventMobName(m.Name) or isGiftName(m.Name)) then mobHits[#mobHits + 1] = m.Name end end end
+	out[#out + 1] = "EventMobs(" .. #mobHits .. "): " .. table.concat(mobHits, ", ")
+	local fg, fc = World.scanFastGiftSources(true)
+	out[#out + 1] = string.format("FastGifts=%d CachedGifts=%d Candies=%d ScanDone=%.1fs", #fg, #RT.giftCandidates, math.max(#fc, #RT.candyCandidates), os.clock() - (RT.scanDoneAt or 0))
+	if r then
+		local near, checked = {}, 0
+		for _, d in ipairs(Svc.WS:GetDescendants()) do
+			checked = checked + 1; if checked > 30000 or #near >= 12 then break end
+			if (d:IsA("Sparkles") or d:IsA("ParticleEmitter") or d:IsA("Highlight")) and d.Enabled then
+				local par = d.Parent
+				if par and par:IsA("BasePart") and (par.Position - r.Position).Magnitude <= 350 then
+					local mdl = (par.Parent and par.Parent:IsA("Model") and par.Parent ~= Svc.WS and par.Parent.Name ~= "Map") and par.Parent or par
+					local hrp = mdl:IsA("Model") and mdl:FindFirstChild("HumanoidRootPart")
+					local trRoot = (hrp and hrp.Transparency >= 0.95) and "T1" or "T0"
+					if math.max(par.Size.X, par.Size.Y, par.Size.Z) <= 20 and mdl.Name ~= lp.Name then
+						near[#near + 1] = string.format("%s/%s(%s %s %s)", mdl.Parent and mdl.Parent.Name or "?", mdl.Name, mdl.ClassName, d.ClassName, trRoot)
+					end
+				end
+			end
+		end
+		out[#out + 1] = "NearSparkle(" .. #near .. "): " .. table.concat(near, " | ")
+	end
+	local txt = table.concat(out, "\n")
+	if ENV.setclipboard then pcall(ENV.setclipboard, txt) end
+	return txt, #fg + #RT.giftCandidates, math.max(#fc, #RT.candyCandidates), #mobHits
 end
 
 function World.huntBoss(bossName, stopCheck)
@@ -2817,54 +2602,33 @@ function World.huntBoss(bossName, stopCheck)
 			local hrp = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true)
 			local r = Util.root()
 			if hrp and r and (r.Position - hrp.Position).Magnitude > 140 then
-				Nav.stopHover()
-				Nav.goTo(hrp.Position + Vector3.new(0, 20, 0), S.tweenSpeed, stopCheck)
-				return true
+				Nav.stopHover(); Nav.goTo(hrp.Position + Vector3.new(0, 20, 0), S.tweenSpeed, stopCheck); return true
 			end
 		end
 	end
 	local known = DB.Bosses[bossName]
-	if typeof(known) == "Vector3" and known.Magnitude > 10 then
-		if os.clock() - (RT.bossSpotCheck[bossName] or 0) > 25 then
-			RT.bossSpotCheck[bossName] = os.clock()
-			local r = Util.root()
-			if r and (r.Position - known).Magnitude > 220 then
-				Nav.stopHover()
-				Nav.goTo(known + Vector3.new(0, 20, 0), S.tweenSpeed, stopCheck)
-				return true
-			end
+	if typeof(known) == "Vector3" and known.Magnitude > 10 and os.clock() - (RT.bossSpotCheck[bossName] or 0) > 25 then
+		RT.bossSpotCheck[bossName] = os.clock()
+		local r = Util.root()
+		if r and (r.Position - known).Magnitude > 220 then
+			Nav.stopHover(); Nav.goTo(known + Vector3.new(0, 20, 0), S.tweenSpeed, stopCheck); return true
 		end
 	end
 	return false
 end
 
-function World.nextRaidIsland(pPos)
-	local ef = Util.enemies()
-	if ef then
-		for _, m in ipairs(ef:GetChildren()) do
-			local h, hrp = m:FindFirstChildOfClass("Humanoid"), m:FindFirstChild("HumanoidRootPart")
-			if h and h.Health > 0 and hrp and (hrp.Position - pPos).Magnitude < 4500 then
-				return hrp.Position + Vector3.new(0, S.farmHeight or 14, 0)
-			end
-		end
-	end
-	local wo = Svc.WS:FindFirstChild("_WorldOrigin")
-	local loc = wo and wo:FindFirstChild("Locations")
+function World.nextRaidIsland(fromPos)
+	local loc = Svc.WS:FindFirstChild("_WorldOrigin") and Svc.WS._WorldOrigin:FindFirstChild("Locations")
 	if not loc then return nil end
-	for i = 1, 5 do
-		local nm = "Island " .. tostring(i)
-		local isl = loc:FindFirstChild(nm)
-		if isl and not RT.visitedRaidIslands[nm] then
-			local p = isl:IsA("BasePart") and isl or isl:FindFirstChildWhichIsA("BasePart", true)
-			if p then
-				local d = (p.Position - pPos).Magnitude
-				if d < 120 then RT.visitedRaidIslands[nm] = true
-				elseif d < 5000 then return p.Position + Vector3.new(0, 35, 0) end
-			end
+	local best, bn, bd = nil, nil, math.huge
+	for _, v in ipairs(loc:GetChildren()) do
+		if v:IsA("BasePart") and v.Name:find("Island", 1, true) and not RT.visitedRaidIslands[v.Name] then
+			local d = (v.Position - fromPos).Magnitude
+			if d > 150 and d < bd then bd = d; best = v.Position + Vector3.new(0, 75, 0); bn = v.Name end
 		end
 	end
-	table.clear(RT.visitedRaidIslands)
-	return nil
+	if bn then RT.visitedRaidIslands[bn] = true end
+	return best
 end
 
 function World.anyHoverActive()
@@ -2880,29 +2644,33 @@ function World.anyHoverActive()
 end
 
 function World.stopFarmState()
-	Nav.cancelMove()
-	RT.currentMob, RT.lastKilledPos, RT.masteryFinishing, RT.modeFinishing, RT.aimLockPos = nil, nil, false, false, nil
-	RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
+	Nav.cancelMove(); Combat.clearActive()
+	RT.currentMob, RT.lastKilledPos = nil, nil
+	RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, nil, 0, 0
+	RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0
 	table.clear(RT.waveSet)
 	if not World.anyHoverActive() then Nav.stopHover() end
 end
 
--- ===================== 10) الواجهة الحديثة (Codex / Delta RTL Arabic) =====================
+-- ===================== 10) X Blue UI (Dark-Navy X Icon + Bright Light-Blue Menu) =====================
 local UI, UIx = {sync = {}}, {}
 do
-	local accent = ENV.isCodex and Color3.fromRGB(56, 189, 248) or (ENV.isDelta and Color3.fromRGB(56, 211, 138) or Color3.fromRGB(247, 202, 72))
+	-- Ultra-clear high-contrast light-blue menu palette + dark-navy X badge
 	local COL = {
-		bg = Color3.fromRGB(11, 12, 17),
-		side = Color3.fromRGB(16, 18, 25),
-		card = Color3.fromRGB(23, 26, 36),
-		card2 = Color3.fromRGB(34, 38, 52),
-		accent = accent,
-		gold = Color3.fromRGB(247, 202, 72),
-		gold2 = Color3.fromRGB(255, 236, 168),
-		text = Color3.fromRGB(242, 244, 248),
-		muted = Color3.fromRGB(148, 156, 172),
-		green = Color3.fromRGB(56, 211, 138),
-		red = Color3.fromRGB(236, 92, 92),
+		bg = Color3.fromRGB(224, 240, 255),      -- Bright light-blue window
+		side = Color3.fromRGB(198, 226, 255),    -- Soft sky-blue sidebar
+		header = Color3.fromRGB(12, 42, 98),     -- Deep navy top bar matching X icon
+		card = Color3.fromRGB(246, 251, 255),    -- Crisp ice-white cards
+		card2 = Color3.fromRGB(218, 236, 255),   -- Hover/input fill
+		accent = Color3.fromRGB(21, 101, 216),   -- Vibrant azure accent
+		accent2 = Color3.fromRGB(11, 31, 68),    -- Dark navy X icon background
+		border = Color3.fromRGB(140, 186, 240),  -- Clean blue hairline
+		text = Color3.fromRGB(10, 29, 58),       -- Crisp deep-navy readable text
+		muted = Color3.fromRGB(52, 84, 128),     -- Readable secondary blue-slate
+		white = Color3.fromRGB(255, 255, 255),
+		green = Color3.fromRGB(16, 163, 106),
+		off = Color3.fromRGB(166, 196, 230),
+		red = Color3.fromRGB(214, 58, 68),
 	}
 	UI.COL = COL
 
@@ -2912,12 +2680,11 @@ do
 		if parent then o.Parent = parent end
 		return o
 	end
-	local function rnr(p, r) return mk("UICorner", {CornerRadius = UDim.new(0, r or 8)}, p) end
-	local function stk(p, col, th, tr) return mk("UIStroke", {Color = col or COL.accent, Thickness = th or 1, Transparency = tr or 0.6}, p) end
-
+	local function rnr(p, r) return mk("UICorner", {CornerRadius = UDim.new(0, r or 9)}, p) end
+	local function stk(p, col, th, tr) return mk("UIStroke", {Color = col or COL.border, Thickness = th or 1, Transparency = tr or 0.15}, p) end
 	local function regSync(k, fn)
 		if not k then return end
-		UI.sync[k] = UI.sync[k] or {}
+		if not UI.sync[k] then UI.sync[k] = {} end
 		table.insert(UI.sync[k], fn)
 	end
 	function UI.syncKey(k, v)
@@ -2925,188 +2692,188 @@ do
 		if l then for _, fn in ipairs(l) do pcall(fn, v) end end
 	end
 	function UI.refreshAll()
-		for k, v in pairs(S) do UI.syncKey(k, v) end
+		for k, l in pairs(UI.sync) do for _, fn in ipairs(l) do pcall(fn, S[k]) end end
 	end
 
 	local parentGui = nil
 	if S.useHiddenUI and ENV.gethui then
-		local ok, h = pcall(ENV.gethui)
-		if ok and h then parentGui = h end
+		local ok, h = pcall(ENV.gethui); if ok and h then parentGui = h end
 	end
-	if not parentGui and S.useHiddenUI and Svc.CoreGui then
-		parentGui = Svc.CoreGui
-	end
-	if not parentGui then parentGui = lp:WaitForChild("PlayerGui") end
+	if not parentGui then parentGui = Svc.CoreGui or lp:FindFirstChild("PlayerGui") end
+	pcall(function() local old = parentGui and parentGui:FindFirstChild("BFLegendUI"); if old then old:Destroy() end end)
 
-	local gui = mk("ScreenGui", {
-		Name = "BFLegendUI",
-		ResetOnSpawn = false,
-		DisplayOrder = 950,
-		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	})
-	if ENV.protectgui and parentGui == Svc.CoreGui then pcall(ENV.protectgui, gui) end
-	gui.Parent = parentGui
-	RT.uiRoot = gui
+	local sg = mk("ScreenGui", {Name = "BFLegendUI", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999, IgnoreGuiInset = true})
+	if ENV.protectgui then pcall(ENV.protectgui, sg) end
+	sg.Parent = parentGui
+	RT.uiRoot = sg
 
 	local rootF = mk("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(610, 412),
 		Position = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(680, 470),
-		BackgroundColor3 = COL.bg,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = COL.bg, BorderSizePixel = 0, Active = true,
+	}, sg)
+	rnr(rootF, 14); stk(rootF, COL.accent, 1.8, 0.2)
+	local sc = mk("UIScale", {Scale = 1}, rootF)
+
+	-- Closed Floating Button: Dark-Navy Blue with crisp bold White X
+	local fab = mk("TextButton", {
+		Size = UDim2.fromOffset(54, 54),
+		Position = UDim2.new(0, 18, 0.26, 0),
+		BackgroundColor3 = COL.accent2,
 		BorderSizePixel = 0,
-		ClipsDescendants = true,
-	}, gui)
-	rnr(rootF, 12); stk(rootF, COL.accent, 1.5, 0.35)
-	local scaleObj = mk("UIScale", {Scale = S.uiScale}, rootF)
+		Text = "X",
+		Font = Enum.Font.GothamBlack,
+		TextSize = 27,
+		TextColor3 = COL.white,
+		Visible = false,
+		Active = true,
+		AutoButtonColor = false,
+	}, sg)
+	rnr(fab, 16)
+	stk(fab, Color3.fromRGB(76, 158, 255), 2.4, 0.05)
 
 	function UI.fit()
-		local cam = Svc.WS.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		scaleObj.Scale = math.clamp(math.min(vp.X / 720, vp.Y / 510) * S.uiScale, 0.45, 1.15)
+		local cam = Svc.WS.CurrentCamera; if not cam then return end
+		local vp = cam.ViewportSize
+		local k = math.min((vp.X - 18) / 610, (vp.Y - 18) / 412)
+		sc.Scale = math.clamp(math.min(k, 1.1) * S.uiScale, 0.5, 1.35)
 	end
 	UI.fit()
-	task.spawn(function() while not RT.stopped do task.wait(1); pcall(UI.fit) end end)
+	if Svc.WS.CurrentCamera then Util.connect(Svc.WS.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), UI.fit) end
 
-	local header = mk("Frame", {Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = COL.side, BorderSizePixel = 0}, rootF)
-	mk("Frame", {Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), BackgroundColor3 = COL.accent, BorderSizePixel = 0}, header)
-	local badge = ENV.isCodex and " • Codex Turbo" or (ENV.isDelta and " • Delta Pro" or (" • " .. ENV.executorName))
-	mk("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.new(0, 78, 0, 0), Size = UDim2.new(1, -90, 1, 0),
-		Text = "⚔️ أسطورة الفواكه v11.0" .. badge, Font = Enum.Font.GothamBold, TextSize = 15,
-		TextColor3 = COL.gold2, TextXAlignment = Enum.TextXAlignment.Right,
-	}, header)
-
-	local minB = mk("TextButton", {
-		Position = UDim2.new(0, 10, 0, 10), Size = UDim2.fromOffset(28, 26), BackgroundColor3 = COL.card,
-		BorderSizePixel = 0, Text = "—", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = COL.text, AutoButtonColor = false,
-	}, header); rnr(minB, 6)
-	local clsB = mk("TextButton", {
-		Position = UDim2.new(0, 42, 0, 10), Size = UDim2.fromOffset(28, 26), BackgroundColor3 = COL.card,
-		BorderSizePixel = 0, Text = "✕", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.red, AutoButtonColor = false,
-	}, header); rnr(clsB, 6)
-
-	local body = mk("Frame", {Position = UDim2.new(0, 0, 0, 46), Size = UDim2.new(1, 0, 1, -46), BackgroundTransparency = 1}, rootF)
-	local side = mk("ScrollingFrame", {
-		Position = UDim2.new(1, -166, 0, 0), Size = UDim2.new(0, 166, 1, 0), BackgroundColor3 = COL.side,
-		BorderSizePixel = 0, ScrollBarThickness = 2, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	}, body)
-	mk("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, side)
-	mk("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8)}, side)
-	local host = mk("Frame", {Size = UDim2.new(1, -166, 1, 0), BackgroundTransparency = 1}, body)
-
-	local fab = mk("TextButton", {
-		Size = UDim2.fromOffset(52, 52), Position = UDim2.new(0, 14, 0.5, -26), BackgroundColor3 = COL.bg,
-		BorderSizePixel = 0, Text = "BF", Font = Enum.Font.GothamBlack, TextSize = 18, TextColor3 = COL.accent,
-		AutoButtonColor = false, Visible = false,
-	}, gui); rnr(fab, 26); stk(fab, COL.accent, 2, 0.15)
-
+	local function makeDrag(handle, target)
+		local drag, stP, stPos, di = false, nil, nil, nil
+		handle.InputBegan:Connect(function(inp)
+			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+				drag, stP, stPos, di = true, inp.Position, target.Position, inp
+			end
+		end)
+		Util.connect(Svc.UIS.InputChanged, function(inp)
+			if drag and inp == di then
+				local d = inp.Position - stP
+				target.Position = UDim2.new(stPos.X.Scale, stPos.X.Offset + d.X, stPos.Y.Scale, stPos.Y.Offset + d.Y)
+			end
+		end)
+		Util.connect(Svc.UIS.InputEnded, function(inp) if drag and inp == di then drag, di = false, nil end end)
+	end
+	makeDrag(fab, fab)
 	function UI.setVisible(v) rootF.Visible = v; fab.Visible = not v end
-	minB.MouseButton1Click:Connect(function() UI.setVisible(false) end)
-	clsB.MouseButton1Click:Connect(function() UI.setVisible(false) end)
-	Util.connect(Svc.UIS.InputBegan, function(inp, gp)
-		if not gp and inp.KeyCode == Enum.KeyCode.RightControl then UI.setVisible(not rootF.Visible) end
-	end)
+	fab.MouseButton1Click:Connect(function() UI.setVisible(true) end)
+	Util.connect(Svc.UIS.InputBegan, function(inp, gp) if not gp and inp.KeyCode == Enum.KeyCode.RightShift then UI.setVisible(not rootF.Visible) end end)
 
-	-- سحب النافذة وزر BF
-	do
-		local df, di, ds, sp
-		header.InputBegan:Connect(function(inp)
-			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-				df, di, ds, sp = true, inp, inp.Position, rootF.Position
-			end
-		end)
-		Util.connect(Svc.UIS.InputChanged, function(inp)
-			if df and inp == di then
-				local d, sc = inp.Position - ds, scaleObj.Scale
-				rootF.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X / sc, sp.Y.Scale, sp.Y.Offset + d.Y / sc)
-			end
-		end)
-		Util.connect(Svc.UIS.InputEnded, function(inp) if df and inp == di then df, di = false, nil end end)
+	-- Dark-navy top bar matching the closed X icon
+	local head = mk("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = COL.header, BorderSizePixel = 0}, rootF)
+	rnr(head, 14)
+	mk("Frame", {Size = UDim2.new(1, 0, 0, 14), Position = UDim2.new(0, 0, 1, -14), BackgroundColor3 = COL.header, BorderSizePixel = 0}, head)
+	makeDrag(head, rootF)
 
-		local ff, fi, fs, fp, fm = false, nil, nil, nil, false
-		fab.InputBegan:Connect(function(inp)
-			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-				ff, fi, fm, fs, fp = true, inp, false, inp.Position, fab.Position
-			end
-		end)
-		Util.connect(Svc.UIS.InputChanged, function(inp)
-			if ff and inp == fi then
-				local d = inp.Position - fs
-				if d.Magnitude > 6 then fm = true end
-				fab.Position = UDim2.new(fp.X.Scale, fp.X.Offset + d.X, fp.Y.Scale, fp.Y.Offset + d.Y)
-			end
-		end)
-		Util.connect(Svc.UIS.InputEnded, function(inp)
-			if ff and inp == fi then if not fm then UI.setVisible(true) end; ff, fi = false, nil end
-		end)
+	local badge = mk("TextLabel", {
+		Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -38, 0.5, -14),
+		BackgroundColor3 = COL.accent, Text = "X", Font = Enum.Font.GothamBlack,
+		TextSize = 16, TextColor3 = COL.white, BorderSizePixel = 0,
+	}, head); rnr(badge, 8)
+	mk("TextLabel", {
+		BackgroundTransparency = 1, Position = UDim2.new(0, 88, 0, 2), Size = UDim2.new(1, -134, 0, 23),
+		Text = "BF LEGEND ULTRA v14.0  •  X BLUE",
+		Font = Enum.Font.GothamBlack, TextSize = 15, TextColor3 = COL.white, TextXAlignment = Enum.TextXAlignment.Right,
+	}, head)
+	mk("TextLabel", {
+		BackgroundTransparency = 1, Position = UDim2.new(0, 88, 0, 24), Size = UDim2.new(1, -134, 0, 16),
+		Text = string.format("%s  •  %d/15 قدرة  •  البحر %d  •  v31.0.2", ENV.executorKind, ENV.capCount, SEA),
+		Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = Color3.fromRGB(172, 212, 255), TextXAlignment = Enum.TextXAlignment.Right,
+	}, head)
+
+	local function hbtn(txt, x, col, fn)
+		local b = mk("TextButton", {
+			Size = UDim2.fromOffset(28, 28), Position = UDim2.new(0, x, 0.5, -14),
+			BackgroundColor3 = col, BorderSizePixel = 0, Text = txt,
+			Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = COL.white, AutoButtonColor = false,
+		}, head); rnr(b, 8); b.MouseButton1Click:Connect(fn); return b
 	end
+	hbtn("X", 10, COL.accent2, function() UI.setVisible(false) end)
+	hbtn("—", 44, Color3.fromRGB(30, 84, 168), function() UI.setVisible(false) end)
 
-	local tabs, picker = {}, nil
-	local function pickTab(t)
-		if picker then picker.Visible = false end
-		for _, x in ipairs(tabs) do
-			local act = (x == t)
-			x.page.Visible = act
-			x.btn.BackgroundColor3 = act and COL.accent or COL.card
-			x.btn.TextColor3 = act and Color3.fromRGB(10, 14, 20) or COL.text
-		end
-	end
+	local side = mk("ScrollingFrame", {
+		Position = UDim2.new(1, -152, 0, 48), Size = UDim2.new(0, 146, 1, -54),
+		BackgroundColor3 = COL.side, BorderSizePixel = 0, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = COL.accent, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, rootF); rnr(side, 10); stk(side, COL.border, 1, 0.25)
+	mk("UIPadding", {PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5)}, side)
+	mk("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, side)
+
+	local host = mk("Frame", {Position = UDim2.new(0, 8, 0, 48), Size = UDim2.new(1, -166, 1, -54), BackgroundTransparency = 1, ClipsDescendants = true}, rootF)
+	local tabs, activeTab, picker = {}, nil, nil
+	local function nxt(t) t.n = t.n + 1; return t.n end
 
 	function UI.tab(name, icon)
+		local n = #tabs + 1
 		local btn = mk("TextButton", {
-			Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = COL.card, BorderSizePixel = 0,
-			Text = (icon or "•") .. "  " .. name, Font = Enum.Font.GothamBold, TextSize = 13,
-			TextColor3 = COL.text, AutoButtonColor = false, LayoutOrder = #tabs + 1,
-		}, side); rnr(btn, 8)
+			Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = COL.card, BorderSizePixel = 0,
+			Text = (icon and (icon .. "  ") or "") .. name, Font = Enum.Font.GothamBold,
+			TextSize = 12, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right,
+			AutoButtonColor = false, LayoutOrder = n,
+		}, side); rnr(btn, 8); stk(btn, COL.border, 1, 0.5)
+		mk("UIPadding", {PaddingRight = UDim.new(0, 8)}, btn)
 		local page = mk("ScrollingFrame", {
 			Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
-			ScrollBarThickness = 4, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+			ScrollBarThickness = 4, ScrollBarImageColor3 = COL.accent,
+			CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
 		}, host)
-		mk("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, page)
-		mk("UIPadding", {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 40), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, page)
-		local t = {btn = btn, page = page, ord = 0}
-		tabs[#tabs + 1] = t
-		btn.MouseButton1Click:Connect(function() pickTab(t) end)
-		if #tabs == 1 then pickTab(t) end
+		mk("UIPadding", {PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 6)}, page)
+		mk("UIListLayout", {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+		local t = {btn = btn, page = page, n = 0}
+		tabs[n] = t
+		local function sel()
+			if picker then picker.Visible = false end
+			if activeTab then activeTab.page.Visible = false; activeTab.btn.BackgroundColor3 = COL.card; activeTab.btn.TextColor3 = COL.text end
+			activeTab = t; page.Visible = true; btn.BackgroundColor3 = COL.accent; btn.TextColor3 = COL.white
+		end
+		btn.MouseButton1Click:Connect(sel)
+		if n == 1 then sel() end
 		return t
 	end
-	local function nxt(t) t.ord = t.ord + 1; return t.ord end
 
 	function UI.section(t, text)
-		local f = mk("Frame", {Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1, LayoutOrder = nxt(t)}, t.page)
-		mk("TextLabel", {
-			BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 20), Text = "✦ " .. text,
-			Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = COL.gold, TextXAlignment = Enum.TextXAlignment.Right,
-		}, f)
-		mk("Frame", {Size = UDim2.new(0, 52, 0, 2), Position = UDim2.new(1, -52, 0, 23), BackgroundColor3 = COL.accent, BackgroundTransparency = 0.25, BorderSizePixel = 0}, f)
+		local l = mk("TextLabel", {
+			Size = UDim2.new(1, -4, 0, 24), BackgroundTransparency = 1, Text = "▎ " .. text,
+			Font = Enum.Font.GothamBlack, TextSize = 13, TextColor3 = COL.header,
+			TextXAlignment = Enum.TextXAlignment.Right, LayoutOrder = nxt(t),
+		}, t.page)
+		return l
 	end
 
-	function UI.label(t, text, color)
+	function UI.label(t, text, col)
 		return mk("TextLabel", {
-			Size = UDim2.new(1, -4, 0, 22), BackgroundTransparency = 1, Text = text,
-			Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = color or COL.muted,
-			TextXAlignment = Enum.TextXAlignment.Right, TextWrapped = true, LayoutOrder = nxt(t),
+			Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = COL.card,
+			BorderSizePixel = 0, Text = text, Font = Enum.Font.GothamMedium, TextSize = 12,
+			TextColor3 = col or COL.text, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Right, LayoutOrder = nxt(t),
 		}, t.page)
 	end
 
+	function UI.cardLabel(t, text, col)
+		local r = mk("Frame", {Size = UDim2.new(1, -4, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = COL.card, BorderSizePixel = 0, LayoutOrder = nxt(t)}, t.page)
+		rnr(r, 8); stk(r, COL.border, 1, 0.35)
+		mk("UIPadding", {PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10)}, r)
+		return mk("TextLabel", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Text = text, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = col or COL.text, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Right}, r)
+	end
+
 	function UI.toggle(t, text, state, cb, key)
-		local row = mk("TextButton", {
-			Size = UDim2.new(1, -4, 0, 36), BackgroundColor3 = COL.card, BorderSizePixel = 0,
-			Text = "", AutoButtonColor = false, LayoutOrder = nxt(t),
-		}, t.page); rnr(row, 8)
+		local row = mk("TextButton", {Size = UDim2.new(1, -4, 0, 38), BackgroundColor3 = COL.card, BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = nxt(t)}, t.page)
+		rnr(row, 9); stk(row, COL.border, 1, 0.35)
 		mk("TextLabel", {
 			BackgroundTransparency = 1, Position = UDim2.new(0, 58, 0, 0), Size = UDim2.new(1, -68, 1, 0),
-			Text = text, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right,
+			Text = text, Font = Enum.Font.GothamBold, TextSize = 12.5, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right,
 		}, row)
-		local sw = mk("Frame", {Position = UDim2.new(0, 10, 0.5, -11), Size = UDim2.fromOffset(42, 22), BackgroundColor3 = COL.card2, BorderSizePixel = 0}, row)
-		rnr(sw, 11); stk(sw, COL.muted, 1, 0.75)
-		local knob = mk("Frame", {Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = COL.muted, BorderSizePixel = 0}, sw)
+		local sw = mk("Frame", {Position = UDim2.new(0, 10, 0.5, -11), Size = UDim2.fromOffset(42, 22), BackgroundColor3 = COL.off, BorderSizePixel = 0}, row)
+		rnr(sw, 11)
+		local knob = mk("Frame", {Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = COL.white, BorderSizePixel = 0}, sw)
 		rnr(knob, 8)
 		local on = state and true or false
 		local function paint(inst)
 			local ti = TweenInfo.new(inst and 0 or 0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-			Svc.Tween:Create(sw, ti, {BackgroundColor3 = on and COL.green or COL.card2}):Play()
-			Svc.Tween:Create(knob, ti, {Position = on and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = on and Color3.new(1, 1, 1) or COL.muted}):Play()
+			Svc.Tween:Create(sw, ti, {BackgroundColor3 = on and COL.green or COL.off}):Play()
+			Svc.Tween:Create(knob, ti, {Position = on and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)}):Play()
 		end
 		paint(true)
 		regSync(key, function(v) on = v and true or false; paint(false) end)
@@ -3119,34 +2886,32 @@ do
 
 	function UI.button(t, text, cb)
 		local b = mk("TextButton", {
-			Size = UDim2.new(1, -4, 0, 34), BackgroundColor3 = COL.card, BorderSizePixel = 0,
-			Text = text, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = COL.gold2,
+			Size = UDim2.new(1, -4, 0, 35), BackgroundColor3 = COL.accent, BorderSizePixel = 0,
+			Text = text, Font = Enum.Font.GothamBold, TextSize = 12.5, TextColor3 = COL.white,
 			AutoButtonColor = false, LayoutOrder = nxt(t),
-		}, t.page); rnr(b, 8); stk(b, COL.accent, 1, 0.65)
-		b.MouseEnter:Connect(function() b.BackgroundColor3 = COL.card2 end)
-		b.MouseLeave:Connect(function() b.BackgroundColor3 = COL.card end)
-		b.MouseButton1Click:Connect(function()
-			task.spawn(function() local ok, err = pcall(cb); if not ok then warn("BFLegend:", err) end end)
-		end)
+		}, t.page); rnr(b, 9)
+		b.MouseEnter:Connect(function() b.BackgroundColor3 = COL.header end)
+		b.MouseLeave:Connect(function() b.BackgroundColor3 = COL.accent end)
+		b.MouseButton1Click:Connect(function() task.spawn(function() local ok, err = pcall(cb); if not ok then warn("BFLegend:", err) end end) end)
 		return b
 	end
 
 	function UI.slider(t, text, minV, maxV, def, cb, key, scaleF)
 		local row = mk("Frame", {Size = UDim2.new(1, -4, 0, 50), BackgroundColor3 = COL.card, BorderSizePixel = 0, LayoutOrder = nxt(t)}, t.page)
-		rnr(row, 8)
+		rnr(row, 9); stk(row, COL.border, 1, 0.35)
 		mk("TextLabel", {
 			BackgroundTransparency = 1, Position = UDim2.new(0, 54, 0, 4), Size = UDim2.new(1, -64, 0, 18),
-			Text = text, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right,
+			Text = text, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right,
 		}, row)
 		local vl = mk("TextLabel", {
 			BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 4), Size = UDim2.fromOffset(48, 18),
-			Text = tostring(def), Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.accent, TextXAlignment = Enum.TextXAlignment.Left,
+			Text = tostring(def), Font = Enum.Font.GothamBlack, TextSize = 12, TextColor3 = COL.accent, TextXAlignment = Enum.TextXAlignment.Left,
 		}, row)
-		local bar = mk("Frame", {Position = UDim2.new(0, 12, 1, -17), Size = UDim2.new(1, -24, 0, 8), BackgroundColor3 = COL.card2, BorderSizePixel = 0}, row)
-		rnr(bar, 4)
+		local bar = mk("Frame", {Position = UDim2.new(0, 12, 1, -17), Size = UDim2.new(1, -24, 0, 9), BackgroundColor3 = COL.off, BorderSizePixel = 0}, row)
+		rnr(bar, 5)
 		local span = maxV - minV
 		local fill = mk("Frame", {Size = UDim2.new(span > 0 and math.clamp((def - minV) / span, 0, 1) or 0, 0, 1, 0), BackgroundColor3 = COL.accent, BorderSizePixel = 0}, bar)
-		rnr(fill, 4)
+		rnr(fill, 5)
 		regSync(key, function(val)
 			local d = scaleF and math.floor(val * scaleF + 0.5) or val
 			fill.Size = UDim2.new(span > 0 and math.clamp((d - minV) / span, 0, 1) or 0, 0, 1, 0)
@@ -3172,12 +2937,13 @@ do
 		Util.connect(Svc.UIS.InputEnded, function(inp) if drag and inp == di then drag, di = false, nil; t.page.ScrollingEnabled = true end end)
 	end
 
-	-- منتقي القوائم مع البحث
+	-- Light-blue searchable picker modal
 	picker = mk("Frame", {Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = COL.side, BorderSizePixel = 0, Visible = false, ZIndex = 60}, host)
-	local pTitle = mk("TextLabel", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), Text = "اختر", Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = COL.accent, ZIndex = 61}, picker)
-	local pBack = mk("TextButton", {Position = UDim2.new(0, 8, 0, 5), Size = UDim2.fromOffset(48, 24), BackgroundColor3 = COL.card, BorderSizePixel = 0, Text = "رجوع", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.text, AutoButtonColor = false, ZIndex = 61}, picker); rnr(pBack, 6)
-	local pSearch = mk("TextBox", {Position = UDim2.new(0, 8, 0, 38), Size = UDim2.new(1, -16, 0, 30), BackgroundColor3 = COL.card, BorderSizePixel = 0, PlaceholderText = "🔍 ابحث...", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = COL.text, PlaceholderColor3 = COL.muted, TextXAlignment = Enum.TextXAlignment.Right, Text = "", ClearTextOnFocus = false, ZIndex = 61}, picker); rnr(pSearch, 6)
-	local pScroll = mk("ScrollingFrame", {Position = UDim2.new(0, 8, 0, 74), Size = UDim2.new(1, -16, 1, -82), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 61}, picker)
+	rnr(picker, 10); stk(picker, COL.accent, 1.4, 0.25)
+	local pTitle = mk("TextLabel", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), Text = "اختر", Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = COL.header, ZIndex = 61}, picker)
+	local pBack = mk("TextButton", {Position = UDim2.new(0, 8, 0, 5), Size = UDim2.fromOffset(54, 24), BackgroundColor3 = COL.accent2, BorderSizePixel = 0, Text = "رجوع", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.white, AutoButtonColor = false, ZIndex = 61}, picker); rnr(pBack, 6)
+	local pSearch = mk("TextBox", {Position = UDim2.new(0, 8, 0, 38), Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = COL.card, BorderSizePixel = 0, PlaceholderText = "🔍 ابحث...", Font = Enum.Font.GothamMedium, TextSize = 12.5, TextColor3 = COL.text, PlaceholderColor3 = COL.muted, TextXAlignment = Enum.TextXAlignment.Right, Text = "", ClearTextOnFocus = false, ZIndex = 61}, picker); rnr(pSearch, 7); stk(pSearch, COL.border, 1, 0.2)
+	local pScroll = mk("ScrollingFrame", {Position = UDim2.new(0, 8, 0, 76), Size = UDim2.new(1, -16, 1, -84), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = COL.accent, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 61}, picker)
 	mk("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, pScroll)
 	local pOpts, pCur, pCb = {}, "", nil
 	local function renderP(flt)
@@ -3187,18 +2953,18 @@ do
 			local st = tostring(opt)
 			if q == "" or st:lower():find(q, 1, true) then
 				i = i + 1; local isC = (st == tostring(pCur))
-				local ob = mk("TextButton", {Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = isC and COL.accent or COL.card, BorderSizePixel = 0, Text = st, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = isC and Color3.fromRGB(10, 14, 20) or COL.text, AutoButtonColor = false, LayoutOrder = i, ZIndex = 62}, pScroll); rnr(ob, 6)
+				local ob = mk("TextButton", {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = isC and COL.accent or COL.card, BorderSizePixel = 0, Text = st, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = isC and COL.white or COL.text, AutoButtonColor = false, LayoutOrder = i, ZIndex = 62}, pScroll); rnr(ob, 7); stk(ob, COL.border, 1, isC and 1 or 0.4)
 				ob.MouseButton1Click:Connect(function() picker.Visible = false; if pCb then pcall(pCb, opt) end end)
 			end
 		end
-		if i == 0 then mk("TextLabel", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Text = "لا توجد خيارات", Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = COL.muted, ZIndex = 62}, pScroll) end
+		if i == 0 then mk("TextLabel", {Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Text = "لا توجد خيارات", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = COL.muted, ZIndex = 62}, pScroll) end
 	end
 	pSearch:GetPropertyChangedSignal("Text"):Connect(function() if picker.Visible then renderP(pSearch.Text) end end)
 	pBack.MouseButton1Click:Connect(function() picker.Visible = false end)
 
 	function UI.dropdown(t, text, opts, cur, cb, key)
-		local row = mk("TextButton", {Size = UDim2.new(1, -4, 0, 36), BackgroundColor3 = COL.card, BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = nxt(t)}, t.page); rnr(row, 8)
-		local lbl = mk("TextLabel", {BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(1, -20, 1, 0), Text = text .. ": " .. tostring(cur ~= "" and cur or "—"), Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right}, row)
+		local row = mk("TextButton", {Size = UDim2.new(1, -4, 0, 38), BackgroundColor3 = COL.card, BorderSizePixel = 0, Text = "", AutoButtonColor = false, LayoutOrder = nxt(t)}, t.page); rnr(row, 9); stk(row, COL.border, 1, 0.35)
+		local lbl = mk("TextLabel", {BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(1, -20, 1, 0), Text = text .. ": " .. tostring(cur ~= "" and cur or "—"), Font = Enum.Font.GothamBold, TextSize = 12.5, TextColor3 = COL.text, TextXAlignment = Enum.TextXAlignment.Right}, row)
 		local chs, list = cur, opts
 		local function setV(v) chs = v; lbl.Text = text .. ": " .. tostring(v ~= "" and v or "—") end
 		regSync(key, setV)
@@ -3211,16 +2977,15 @@ do
 	end
 
 	function UI.textbox(t, ph, cb)
-		local row = mk("Frame", {Size = UDim2.new(1, -4, 0, 36), BackgroundColor3 = COL.card, BorderSizePixel = 0, LayoutOrder = nxt(t)}, t.page); rnr(row, 8)
-		local box = mk("TextBox", {BackgroundTransparency = 1, Position = UDim2.new(0, 56, 0, 0), Size = UDim2.new(1, -66, 1, 0), PlaceholderText = ph, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = COL.text, PlaceholderColor3 = COL.muted, TextXAlignment = Enum.TextXAlignment.Right, Text = "", ClearTextOnFocus = false}, row)
-		local go = mk("TextButton", {Position = UDim2.new(0, 8, 0, 5), Size = UDim2.fromOffset(42, 26), BackgroundColor3 = COL.accent, BorderSizePixel = 0, Text = "نفّذ", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Color3.fromRGB(10, 14, 20), AutoButtonColor = false}, row); rnr(go, 6)
+		local row = mk("Frame", {Size = UDim2.new(1, -4, 0, 38), BackgroundColor3 = COL.card, BorderSizePixel = 0, LayoutOrder = nxt(t)}, t.page); rnr(row, 9); stk(row, COL.border, 1, 0.35)
+		local box = mk("TextBox", {BackgroundTransparency = 1, Position = UDim2.new(0, 58, 0, 0), Size = UDim2.new(1, -68, 1, 0), PlaceholderText = ph, Font = Enum.Font.GothamMedium, TextSize = 12.5, TextColor3 = COL.text, PlaceholderColor3 = COL.muted, TextXAlignment = Enum.TextXAlignment.Right, Text = "", ClearTextOnFocus = false}, row)
+		local go = mk("TextButton", {Position = UDim2.new(0, 7, 0, 5), Size = UDim2.fromOffset(46, 28), BackgroundColor3 = COL.accent, BorderSizePixel = 0, Text = "نفّذ", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = COL.white, AutoButtonColor = false}, row); rnr(go, 7)
 		local function sub() local v = box.Text; box.Text = ""; if cb and v ~= "" then task.spawn(function() pcall(cb, v) end) end end
 		go.MouseButton1Click:Connect(sub)
 		box.FocusLost:Connect(function(e) if e then sub() end end)
 	end
 end
 
--- الشاشة البيضاء AFK
 local function applyWhite(v)
 	S.whiteScreen = v
 	local parent = (S.useHiddenUI and ENV.gethui and select(2, pcall(ENV.gethui))) or lp:FindFirstChild("PlayerGui")
@@ -3228,97 +2993,62 @@ local function applyWhite(v)
 	local old = parent:FindFirstChild("BFLWhiteScreen")
 	if v and not old then
 		local sg = Instance.new("ScreenGui"); sg.Name = "BFLWhiteScreen"; sg.DisplayOrder = 10; sg.IgnoreGuiInset = true; sg.Parent = parent
-		local f = Instance.new("Frame"); f.Size = UDim2.new(1, 0, 1, 0); f.BackgroundColor3 = Color3.new(1, 1, 1); f.Parent = sg
+		local f = Instance.new("Frame"); f.Size = UDim2.new(1, 0, 1, 0); f.BackgroundColor3 = Color3.fromRGB(224, 240, 255); f.Parent = sg
 		local l = Instance.new("TextLabel"); l.Size = UDim2.new(1, -40, 0, 60); l.Position = UDim2.new(0, 20, 0.5, -30); l.BackgroundTransparency = 1
-		l.Font = Enum.Font.GothamBold; l.TextSize = 18; l.TextColor3 = Color3.fromRGB(35, 38, 48); l.Text = "AFK Mode Active..."; l.Parent = f
+		l.Font = Enum.Font.GothamBlack; l.TextSize = 18; l.TextColor3 = Color3.fromRGB(12, 42, 98); l.Text = "AFK Mode Active..."; l.Parent = f
 		RT.whiteGui, RT.whiteLbl = sg, l
-	elseif not v and old then
-		RT.whiteGui, RT.whiteLbl = nil, nil; old:Destroy()
-	end
+	elseif not v and old then RT.whiteGui, RT.whiteLbl = nil, nil; old:Destroy() end
 end
 
--- ===================== 11) بناء التبويبات =====================
+-- ===================== 11) Tabs =====================
 do -- الرئيسية
 	local t = UI.tab("الرئيسية", "🏠")
-	UIx.execLbl = UI.label(t, string.format("⚙️ المنفّذ: %s (%s) | القدرات النشطة: %d/15", ENV.executorName, ENV.executorKind, ENV.capCount), UI.COL.accent)
-	UIx.status = UI.label(t, "جاري التحميل...", UI.COL.text)
-	UIx.world = UI.label(t, "البحر: " .. tostring(SEA), UI.COL.gold)
-	UIx.events = UI.label(t, "أحداث العالم: جاري الفحص...", UI.COL.green)
-	UI.section(t, "السيرفر")
-	UI.button(t, "إعادة الانضمام (Rejoin)", function() Svc.TP:Teleport(game.PlaceId, lp) end)
-	UI.button(t, "تبديل سيرفر عشوائي (Hop)", function() Nav.serverHop(false) end)
-	UI.button(t, "سيرفر قليل اللاعبين (Low Hop)", function() Nav.serverHop(true) end)
-	UI.button(t, "📋 نسخ JobId", function()
-		if ENV.setclipboard then pcall(ENV.setclipboard, tostring(game.JobId)); Util.toast("BF Legend", "تم نسخ JobId ✅")
-		else Util.toast("JobId", tostring(game.JobId)) end
-	end)
-	UI.textbox(t, "الصق JobId للانضمام...", function(id)
-		local c = id:gsub("%s+", ""); if c ~= "" then pcall(function() Svc.TP:TeleportToPlaceInstance(game.PlaceId, c, lp) end) end
-	end)
+	UI.section(t, "حالة اللاعب والعالم")
+	UIx.status = UI.cardLabel(t, "جارٍ التحميل...", UI.COL.header)
+	UIx.world = UI.cardLabel(t, "—", UI.COL.accent)
+	UIx.events = UI.cardLabel(t, "—", UI.COL.text)
+	UIx.execLbl = UI.cardLabel(t, string.format("المنفّذ: %s | قدرات: %d/15 | الثيم: X Blue", ENV.executorKind, ENV.capCount), UI.COL.muted)
 	UI.section(t, "أوامر سريعة")
-	UI.button(t, "🍇 فحص مخزون الفواكه (Stock)", function()
-		local st = Net.comm("GetFruits")
-		if type(st) == "table" then
-			local out = {}
-			for _, it in ipairs(st) do if type(it) == "table" and it.OnSale then out[#out + 1] = tostring(it.Name) end end
-			Util.toast("Stock", #out > 0 and table.concat(out, ", "):sub(1, 160) or "لا بيانات")
-		end
+	UI.toggle(t, "التلفيل الذكي السريع (Auto Level)", S.autoLevel, function(v) S.autoLevel = v; if v then Quest.reset() else World.stopFarmState() end end, "autoLevel")
+	UI.toggle(t, "تجميع الوحوش (Bring Mobs)", S.bringMobs, function(v) S.bringMobs = v end, "bringMobs")
+	UI.toggle(t, "جمع الهدايا الشغّالة (الكاندي — بحر 1/2/3)", S.autoGiftBoxes, function(v)
+		S.autoGiftBoxes = v
+		if v then RT.giftPatrolIdx, RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0, 0; World.startGiftScan(true) else World.stopFarmState() end
+	end, "autoGiftBoxes")
+	UI.button(t, "استرداد جميع الأكواد", function()
+		local rd = Net.Remotes and Net.Remotes:FindFirstChild("Redeem")
+		if rd then for _, c in ipairs(DB.Codes) do pcall(function() rd:InvokeServer(c) end); task.wait(0.05) end; Util.toast("الأكواد", "تم الإرسال") end
 	end)
-	UI.button(t, "تفعيل أكواد 2026", function()
-		local rd = Net.Remotes:FindFirstChild("Redeem")
-		if rd then for _, c in ipairs(DB.Codes) do pcall(function() rd:InvokeServer(c) end); task.wait(0.05) end end
-		Util.toast("BF Legend", "تمت تجربة الأكواد ✅")
-	end)
-	UI.button(t, "تفعيل الهاكي (Buso + Ken)", function() Net.comm("Buso"); pcall(function() Net.comm("KenTalk", "Start") end); Combat.equipBest() end)
-	UI.button(t, "إلغاء المهمة الحالية", function() Net.comm("AbandonQuest"); RT.questLabelRef = nil end)
-	UI.textbox(t, "أمر CommF_ (مثال: GetInventory)", function(txt)
-		local p = {}; for w in string.gmatch(txt, "%S+") do p[#p + 1] = w end
-		local r = Net.comm(unpack(p))
-		Util.toast("CommF_", type(r) == "table" and Svc.HTTP:JSONEncode(r):sub(1, 140) or tostring(r))
-	end)
+	UI.button(t, "تبديل السيرفر (Server Hop)", function() Nav.serverHop(false) end)
+	UI.button(t, "سيرفر قليل اللاعبين", function() Nav.serverHop(true) end)
+	UI.button(t, "إعادة الدخول (Rejoin)", function() Svc.TP:Teleport(game.PlaceId, lp) end)
+	UI.button(t, "نسخ معرف السيرفر (JobId)", function() if ENV.setclipboard then pcall(ENV.setclipboard, tostring(game.JobId)); Util.toast("تم", "نُسخ JobId") end end)
 end
 
 do -- التلفيل
 	local t = UI.tab("التلفيل", "⚔️")
-	UI.section(t, "التلفيل الذكي الخارق (v31.0.2)")
-	UI.toggle(t, "تلفيل تلقائي (Auto Level)", S.autoLevel, function(v) S.autoLevel = v; if not v then World.stopFarmState() end end, "autoLevel")
-	UI.toggle(t, "أخذ المهمة مرة واحدة تلقائياً (Quest-Once)", S.autoQuest, function(v) S.autoQuest = v end, "autoQuest")
-	UIx.questLbl = UI.label(t, "المهمة: —", UI.COL.gold)
-	UI.dropdown(t, "وضع التلفيل", {"فوق الوحش", "تحت الوحش", "خلف الوحش"}, S.farmMode, function(v) S.farmMode = v end, "farmMode")
-	UI.slider(t, "الارتفاع/المسافة عن الوحش", 6, 40, S.farmHeight, function(v) S.farmHeight = v end, "farmHeight")
-	UI.slider(t, "سرعة الطيران (المثالية: 300)", 100, 350, S.tweenSpeed, function(v) S.tweenSpeed = v end, "tweenSpeed")
-	UI.label(t, "ضمن حدود اللعبة بدون ارتداد: 280–320 (مفعّل Anti-Rubberband).", UI.COL.muted)
-	UI.toggle(t, "بوابات البحار الثلاثة تلقائياً", S.usePortals, function(v) S.usePortals = v end, "usePortals")
-	UI.toggle(t, "تجميع الوحوش (Bring Mobs — أطفئه للقتل فردي 1v1)", S.bringMobs, function(v) S.bringMobs = v end, "bringMobs")
+	UI.section(t, "التلفيل الذكي (Lv 1–3000)")
+	UI.toggle(t, "تفعيل التلفيل التلقائي (Auto Level)", S.autoLevel, function(v) S.autoLevel = v; if v then Quest.reset() else World.stopFarmState() end end, "autoLevel")
+	UIx.questLbl = UI.cardLabel(t, "المهمة الحالية: —", UI.COL.accent)
+	UI.dropdown(t, "وضعية الوقوف", {"فوق الوحش", "تحت الوحش", "خلف الوحش"}, S.farmMode, function(v) S.farmMode = v end, "farmMode")
+	UI.slider(t, "ارتفاع التثبيت الآمن", 8, 28, S.farmHeight, function(v) S.farmHeight = v end, "farmHeight")
+	UI.toggle(t, "تجميع الوحوش (ON=جمع | OFF=واحد واحد)", S.bringMobs, function(v) S.bringMobs = v end, "bringMobs")
 	UI.slider(t, "مدى التجميع", 100, 350, S.bringRadius, function(v) S.bringRadius = v end, "bringRadius")
 
-	UI.section(t, "الضرب الخارق والهالة")
+	UI.section(t, "الضرب السريع والهالة")
 	UI.toggle(t, "ضرب خارق فائق السرعة (Fast Attack)", S.fastAttack, function(v) S.fastAttack = v end, "fastAttack")
-	UI.toggle(t, "ضرب جميع البوتات المحيطة (Multi-Hit All)", S.hitAllMobs, function(v) S.hitAllMobs = v end, "hitAllMobs")
+	UI.toggle(t, "ضرب جميع البوتات (Multi-Hit All)", S.hitAllMobs, function(v) S.hitAllMobs = v end, "hitAllMobs")
 	UI.slider(t, "سرعة الضرب (ثانية)", 0.01, 0.5, S.fastDelay, function(v) S.fastDelay = v end, "fastDelay")
 	UI.toggle(t, "هالة القتل (Kill Aura)", S.killAura, function(v) S.killAura = v end, "killAura")
 	UI.slider(t, "مدى الهالة", 10, 95, S.auraRadius, function(v) S.auraRadius = v end, "auraRadius")
 	UI.toggle(t, "توقع الهالة", S.auraPrediction, function(v) S.auraPrediction = v end, "auraPrediction")
 
-	UI.section(t, "السلاح والهاكي")
-	UI.dropdown(t, "سلاح قتل الفارم والتلفيل", DB.CombatModes, S.farmWeaponMode, function(v) S.farmWeaponMode = v; RT.modeFinishing = false end, "farmWeaponMode")
+	UI.section(t, "سلاح القتل والهاكي (موحد ومستقر)")
+	UI.dropdown(t, "سلاح قتل الفارم والتلفيل", DB.CombatModes, S.farmWeaponMode, function(v) S.farmWeaponMode = v; RT.modeFinishing = false; RT.equippedMode = ""; RT.fruitProbeMob = nil; RT.fruitNeedsTap = false end, "farmWeaponMode")
 	UI.slider(t, "دم البوت للتحويل للفاكهة (وضع فاكهة) %", 5, 70, S.masteryHealthPct, function(v) S.masteryHealthPct = v end, "masteryHealthPct")
-	UI.label(t, "بوكسات: أساليب | سيوف: سيف | فاكهة: دمج بوكسات وإنهاء بسكلات | فاكهة كلك: ضرب M1 (LeftClickRemote + RegisterHit) | جن: بازوكا وغيرها.", UI.COL.muted)
-	UI.button(t, "فحص سلاح الفاكهة كلك (M1) الآن", function()
-		local ft = Combat.findFruitTool()
-		if not ft then Util.toast("فحص الفاكهة", "لم يُعثر على فاكهة في الحقيبة أو اليد"); return end
-		local lcr = Combat.getFruitM1Remote(ft)
-		local ct = Combat.toolCat(ft)
-		local rems = {}
-		for _, d in ipairs(ft:GetDescendants()) do
-			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then rems[#rems + 1] = d.Name end
-		end
-		local txt = string.format("%s | ToolTip: %s | M1: %s | Remotes: [%s] | Mode: %s | ΔHP: %.1f", ft.Name, ct ~= "" and ct or "nil", lcr and lcr.Name or "none", table.concat(rems, ","), tostring(RT.fruitLastMode), RT.fruitLastDmgDelta or 0)
-		if ENV.setclipboard then pcall(ENV.setclipboard, txt) end
-		Util.toast("فحص الفاكهة (نُسخ)", txt)
-	end)
-	UI.toggle(t, "تجهيز أفضل سلاح تلقائياً", S.autoEquip, function(v) S.autoEquip = v end, "autoEquip")
-	UIx.weaponDrop = UI.dropdown(t, "سلاح مخصص (مع وضع بوكسات)", {"auto"}, "auto", function(v) S.weapon = v end, "weapon")
+	UI.button(t, "تشخيص القتال والفاكهة كلك + نسخ", function() Util.toast("تشخيص القتال (نُسخ)", Combat.diagFruit()) end)
+	UI.toggle(t, "تجهيز تلقائي", S.autoEquip, function(v) S.autoEquip = v end, "autoEquip")
+	UIx.weaponDrop = UI.dropdown(t, "سلاح مخصص (مع بوكسات)", {"auto"}, "auto", function(v) S.weapon = v; RT.equippedMode = "" end, "weapon")
 	UI.toggle(t, "هاكي التسلح (Buso)", S.autoHaki, function(v) S.autoHaki = v end, "autoHaki")
 	UI.toggle(t, "هاكي الملاحظة (Ken)", S.autoKen, function(v) S.autoKen = v end, "autoKen")
 	UI.toggle(t, "قدرة العرق V3", S.autoRaceV3, function(v) S.autoRaceV3 = v end, "autoRaceV3")
@@ -3351,9 +3081,7 @@ do -- التلفيل
 	UI.toggle(t, "جمع الصناديق (ذكي مباشر)", S.autoChestTP, function(v) S.autoChestTP = v end, "autoChestTP")
 	UI.toggle(t, "جمع التوت (Auto Berry)", S.autoBerry, function(v) S.autoBerry = v; if not v then Nav.cancelMove() end end, "autoBerry")
 	UI.toggle(t, "جمع التوت + تبديل سيرفر", S.berryHop, function(v) S.berryHop = v end, "berryHop")
-	if SEA == 2 then
-		UI.toggle(t, "فارم المصنع (Factory)", S.autoFactory, function(v) S.autoFactory = v; if not v then World.stopFarmState() end end, "autoFactory")
-	end
+	if SEA == 2 then UI.toggle(t, "فارم المصنع (Factory)", S.autoFactory, function(v) S.autoFactory = v; if not v then World.stopFarmState() end end, "autoFactory") end
 	if SEA == 3 then
 		UI.toggle(t, "غارة القراصنة (Pirate Raid)", S.autoPirateRaid, function(v) S.autoPirateRaid = v; if not v then World.stopFarmState() end end, "autoPirateRaid")
 		UI.toggle(t, "كيك برنس (Cake Prince)", S.autoCakePrince, function(v) S.autoCakePrince = v; if not v then World.stopFarmState() end end, "autoCakePrince")
@@ -3361,21 +3089,19 @@ do -- التلفيل
 	end
 end
 
-do -- الماستري الذكي
+do -- الماستري
 	local t = UI.tab("الماستري", "📈")
-	UI.section(t, "دمج بالبوكس ثم القتل بالفاكهة/السيف")
-	UI.toggle(t, "تفعيل الماستري الذكي (Smart Mastery)", S.smartMastery, function(v) S.smartMastery = v; if not v then World.stopFarmState() end end, "smartMastery")
-	UI.dropdown(t, "القتل النهائي بـ (Finisher)", {"الفاكهة (سكلات)", "السيف (ضرب + سكلات)", "السيف (ضرب فقط)", "السلاح الناري"}, S.masteryFinisher, function(v) S.masteryFinisher = v end, "masteryFinisher")
+	UI.section(t, "دمج بالبوكس ثم القتل بالسلاح المحدد")
+	UI.toggle(t, "تفعيل الماستري الذكي", S.smartMastery, function(v) S.smartMastery = v; if not v then World.stopFarmState() end end, "smartMastery")
+	UI.dropdown(t, "القتل النهائي بـ", {"الفاكهة (سكلات)", "السيف (ضرب + سكلات)", "السيف (ضرب فقط)", "السلاح الناري"}, S.masteryFinisher, function(v) S.masteryFinisher = v end, "masteryFinisher")
 	UI.dropdown(t, "مصدر الوحوش", {"وحش المهمة (Auto Quest)", "أقرب وحش", "الوحش المحدد"}, S.masterySource, function(v) S.masterySource = v end, "masterySource")
 	UI.slider(t, "نسبة الدم للتوقف عن البوكس %", 5, 70, S.masteryHealthPct, function(v) S.masteryHealthPct = v end, "masteryHealthPct")
-	UI.label(t, "عند وصول الدم للنسبة يتوقف البوكس تماماً ويُقتل الوحش بالأداة المحددة.", UI.COL.muted)
-	UI.section(t, "سكلات الإنهاء (تدعم أزرار الجوال)")
+	UI.section(t, "سكلات الإنهاء")
 	UI.toggle(t, "مهارة Z", S.masteryZ, function(v) S.masteryZ = v end, "masteryZ")
 	UI.toggle(t, "مهارة X", S.masteryX, function(v) S.masteryX = v end, "masteryX")
 	UI.toggle(t, "مهارة C", S.masteryC, function(v) S.masteryC = v end, "masteryC")
 	UI.toggle(t, "مهارة V", S.masteryV, function(v) S.masteryV = v end, "masteryV")
 	UI.toggle(t, "مهارة F", S.masteryF, function(v) S.masteryF = v end, "masteryF")
-	UI.section(t, "تشغيل سريع")
 	UI.toggle(t, "ماستري الفاكهة تلقائياً", S.autoMasteryFruit, function(v)
 		S.autoMasteryFruit = v
 		if v then S.autoMasterySword, S.autoMasteryGun, S.masteryFinisher = false, false, "الفاكهة (سكلات)"; UI.syncKey("autoMasterySword", false); UI.syncKey("autoMasteryGun", false); UI.syncKey("masteryFinisher", S.masteryFinisher) else World.stopFarmState() end
@@ -3393,8 +3119,7 @@ end
 do -- البوسات
 	local t = UI.tab("البوسات", "👹")
 	UI.section(t, "سلاح قتل البوسات")
-	UI.dropdown(t, "سلاح قتل البوسات", DB.CombatModes, S.bossWeaponMode, function(v) S.bossWeaponMode = v; RT.modeFinishing = false end, "bossWeaponMode")
-	UI.label(t, "بوكسات | سيوف | فاكهة (دمج+سكلات) | فاكهة كلك (الضوء/كيتسوني...) | جن (بازوكا وغيرها).", UI.COL.muted)
+	UI.dropdown(t, "سلاح قتل البوسات", DB.CombatModes, S.bossWeaponMode, function(v) S.bossWeaponMode = v; RT.modeFinishing = false; RT.equippedMode = ""; RT.fruitProbeMob = nil; RT.fruitNeedsTap = false end, "bossWeaponMode")
 	local function bossList()
 		local l, seen = {}, {}
 		local function add(n) if n and not seen[n] then seen[n] = true; l[#l + 1] = n end end
@@ -3413,7 +3138,7 @@ do -- البوسات
 	UI.section(t, "بوسات خاصة")
 	UI.toggle(t, "استدعاء ريب إندرا", S.autoIndra, function(v) S.autoIndra = v end, "autoIndra")
 	UI.toggle(t, "قتل ريب إندرا", S.autoKillIndra, function(v) S.autoKillIndra = v; if not v then World.stopFarmState() end end, "autoKillIndra")
-	UI.toggle(t, "استدعاء كيك برنس (Drip Mama)", S.autoSummonCakePrince, function(v) S.autoSummonCakePrince = v end, "autoSummonCakePrince")
+	UI.toggle(t, "استدعاء كيك برنس", S.autoSummonCakePrince, function(v) S.autoSummonCakePrince = v end, "autoSummonCakePrince")
 	UI.toggle(t, "دوو كينج + تبديل سيرفر", S.doughKingHop, function(v) S.doughKingHop = v end, "doughKingHop")
 	UI.toggle(t, "استدعاء طاغية السماوات", S.autoSummonTyrant, function(v) S.autoSummonTyrant = v end, "autoSummonTyrant")
 	UI.toggle(t, "قتل طاغية السماوات", S.autoTyrant, function(v) S.autoTyrant = v; if not v then World.stopFarmState() end end, "autoTyrant")
@@ -3424,53 +3149,44 @@ end
 
 do -- الفواكه
 	local t = UI.tab("الفواكه", "🍇")
-	UI.toggle(t, "⚡ جامع الفواكه (انتقال ذكي)", S.autoFruitTP, function(v) S.autoFruitTP = v; if v then S.autoFruitFly = false; UI.syncKey("autoFruitFly", false) end end, "autoFruitTP")
-	UI.toggle(t, "✈️ جامع الفواكه (طيران)", S.autoFruitFly, function(v) S.autoFruitFly = v; if v then S.autoFruitTP = false; UI.syncKey("autoFruitTP", false) else Nav.cancelMove() end end, "autoFruitFly")
+	UI.toggle(t, "جامع الفواكه (انتقال ذكي)", S.autoFruitTP, function(v) S.autoFruitTP = v; if v then S.autoFruitFly = false; UI.syncKey("autoFruitFly", false) end end, "autoFruitTP")
+	UI.toggle(t, "جامع الفواكه (طيران)", S.autoFruitFly, function(v) S.autoFruitFly = v; if v then S.autoFruitTP = false; UI.syncKey("autoFruitTP", false) else Nav.cancelMove() end end, "autoFruitFly")
 	UI.button(t, "التقاط أقرب فاكهة الآن", function()
 		local f, h = World.nearestFruit()
 		if f and h then if Nav.goTo(h.Position + Vector3.new(0, 3, 0), S.tweenSpeed) then Nav.touch(h, true) end
-		else Util.toast("الفواكه", "لا توجد فواكه على الأرض حالياً") end
+		else Util.toast("الفواكه", "لا توجد فواكه حالياً") end
 	end)
 	UI.toggle(t, "تخزين الفواكه تلقائياً", S.autoStoreFruit, function(v) S.autoStoreFruit = v end, "autoStoreFruit")
-	UI.button(t, "🎲 شراء فاكهة عشوائية", function() Util.toast("Gacha", tostring(Net.comm("Cousin", "Buy") or "تم الإرسال")) end)
+	UI.button(t, "شراء فاكهة عشوائية", function() Util.toast("Gacha", tostring(Net.comm("Cousin", "Buy") or "تم")) end)
 	UI.toggle(t, "شراء عشوائي تلقائي", S.autoRandomFruit, function(v) S.autoRandomFruit = v end, "autoRandomFruit")
-	UI.section(t, "صائد الفاكهة المستهدفة")
 	UI.dropdown(t, "اختر الفاكهة", DB.Fruits, S.fruitTarget, function(v) S.fruitTarget = v end, "fruitTarget")
 	UI.toggle(t, "صائد الفاكهة (طيران)", S.fruitSniper, function(v) S.fruitSniper = v; if v then S.fruitSniperTP = false; UI.syncKey("fruitSniperTP", false) end end, "fruitSniper")
 	UI.toggle(t, "صائد الفاكهة (ذكي مباشر)", S.fruitSniperTP, function(v) S.fruitSniperTP = v; if v then S.fruitSniper = false; UI.syncKey("fruitSniper", false) end end, "fruitSniperTP")
 end
 
-do -- الأحداث وتحديث 2026
-	local t = UI.tab("الأحداث", "🎄")
-	UI.section(t, "الكريسماس 2026 & v31")
-	UI.toggle(t, "فارم الكريسماس (أعداء + هدايا + Krampus)", S.autoChristmas, function(v) S.autoChristmas = v; if not v then World.stopFarmState() end end, "autoChristmas")
-	UI.toggle(t, "جمع الهدايا الشغّالة فقط (لمعان + قتل البوتات حولها)", S.autoGiftBoxes, function(v)
+do -- الأحداث (هدايا الكاندي للبحر 1/2/3)
+	local t = UI.tab("الأحداث", "🎁")
+	UI.section(t, "جمع الكاندي والهدايا الشغّالة (بحر 1/2/3)")
+	UI.toggle(t, "جمع الهدايا الشغّالة فقط (لمعان + بوتاتها)", S.autoGiftBoxes, function(v)
 		S.autoGiftBoxes = v
-		if v then
-			RT.giftPatrolIdx, RT.giftPatrolWaitUntil = 0, 0
-			World.startGiftScanIfNeeded(true)
-		else
-			RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
-			RT.giftPatrolWaitUntil = 0
-			RT.giftStatusText = ""
-			World.stopFarmState()
-		end
+		if v then RT.giftPatrolIdx, RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0, 0; World.startGiftScan(true) else World.stopFarmState() end
 	end, "autoGiftBoxes")
-	UI.toggle(t, "تنقّل ذكي بين جزر البحر الحالي (البحر 1/2/3)", S.giftIslandPatrol, function(v) S.giftIslandPatrol = v end, "giftIslandPatrol")
-	UI.button(t, "فحص الهدايا/الكاندي حولي + نسخ التقرير", function()
-		World.startGiftScanIfNeeded(true)
+	UI.toggle(t, "تنقّل ذكي بين جزر البحر الحالي", S.giftIslandPatrol, function(v) S.giftIslandPatrol = v end, "giftIslandPatrol")
+	UI.toggle(t, "فارم الكريسماس (أعداء + هدايا + Krampus)", S.autoChristmas, function(v) S.autoChristmas = v; if not v then World.stopFarmState() end end, "autoChristmas")
+	UI.button(t, "فحص الهدايا/الكاندي حولي + نسخ", function()
+		World.startGiftScan(true)
 		local _, gc, cc, mc = World.dumpGiftDiagnostics()
-		Util.toast("تشخيص الهدايا (نُسخ)", string.format("هدايا: %d | بوتات هدايا: %d | كاندي: %d | البحر %d", gc, mc, cc, SEA))
+		Util.toast("فحص الهدايا (نُسخ)", string.format("هدايا:%d | بوتات:%d | كاندي:%d | بحر %d", gc, mc, cc, SEA))
 	end)
 	UI.toggle(t, "توصيل هدايا سانتا", S.autoSantaDelivery, function(v) S.autoSantaDelivery = v end, "autoSantaDelivery")
 	UI.toggle(t, "بوس كرامبوس (Krampus)", S.autoKrampus, function(v) S.autoKrampus = v; if not v then World.stopFarmState() end end, "autoKrampus")
 	UI.toggle(t, "دائرة الهدايا المجانية (North Pole)", S.autoPresentDrop, function(v) S.autoPresentDrop = v end, "autoPresentDrop")
 	UI.toggle(t, "تدوير Winter Gacha", S.autoWinterGacha, function(v) S.autoWinterGacha = v end, "autoWinterGacha")
-	UI.toggle(t, "🌊 فارم Sea Lairs", S.autoSeaLairs, function(v) S.autoSeaLairs = v; if not v then World.stopFarmState() end end, "autoSeaLairs")
-	UI.toggle(t, "✨ جمع Relics و Fruit Shards", S.autoCollectRelics, function(v) S.autoCollectRelics = v end, "autoCollectRelics")
-	UI.toggle(t, "👨‍🍳 جمع مكونات الشيف", S.autoChefIngredients, function(v) S.autoChefIngredients = v end, "autoChefIngredients")
-	UI.toggle(t, "🧲 حدث المغناطيس ([Magnetized])", S.autoMagnetEvent, function(v) S.autoMagnetEvent = v; if not v then World.stopFarmState() end end, "autoMagnetEvent")
-	UI.section(t, "أحداث الجزر النادرة")
+	UI.section(t, "أحداث أخرى")
+	UI.toggle(t, "فارم Sea Lairs", S.autoSeaLairs, function(v) S.autoSeaLairs = v; if not v then World.stopFarmState() end end, "autoSeaLairs")
+	UI.toggle(t, "جمع Relics و Fruit Shards", S.autoCollectRelics, function(v) S.autoCollectRelics = v end, "autoCollectRelics")
+	UI.toggle(t, "جمع مكونات الشيف", S.autoChefIngredients, function(v) S.autoChefIngredients = v end, "autoChefIngredients")
+	UI.toggle(t, "حدث المغناطيس ([Magnetized])", S.autoMagnetEvent, function(v) S.autoMagnetEvent = v; if not v then World.stopFarmState() end end, "autoMagnetEvent")
 	UI.toggle(t, "هجوم البركان", S.volcano, function(v) S.volcano = v; if not v then World.stopFarmState() end end, "volcano")
 	UI.toggle(t, "جمع عظام الديناصور", S.dinoBones, function(v) S.dinoBones = v end, "dinoBones")
 	UI.toggle(t, "جمع بيض التنين", S.dragonEggs, function(v) S.dragonEggs = v end, "dragonEggs")
@@ -3482,253 +3198,129 @@ end
 
 do -- البحر والغارات
 	local t = UI.tab("البحر والغارات", "🌊")
-	UI.section(t, "البحر والقارب")
 	UI.toggle(t, "هجوم وحوش البحر", S.seaAttack, function(v) S.seaAttack = v end, "seaAttack")
-	UI.toggle(t, "هجوم القرش (Auto Shark)", S.autoShark, function(v) S.autoShark = v end, "autoShark")
+	UI.toggle(t, "هجوم القرش", S.autoShark, function(v) S.autoShark = v end, "autoShark")
 	UI.toggle(t, "ركوب القارب (Press F)", S.pressF, function(v) S.pressF = v end, "pressF")
 	UI.toggle(t, "ضغط W تلقائي", S.autoPressW, function(v) S.autoPressW = v end, "autoPressW")
 	UI.toggle(t, "إبحار تلقائي", S.autoSail, function(v) S.autoSail = v end, "autoSail")
 	UI.slider(t, "سرعة القارب", 100, 450, S.shipSpeed, function(v) S.shipSpeed = v end, "shipSpeed")
 	UI.toggle(t, "No Clip للقارب", S.shipNoclip, function(v) S.shipNoclip = v end, "shipNoclip")
 	UI.dropdown(t, "منطقة البحر", DB.SeaZones, S.seaZone, function(v) S.seaZone = v end, "seaZone")
-	UI.toggle(t, "شراء قارب تلقائي", S.autoBuyBoat, function(v) S.autoBuyBoat = v end, "autoBuyBoat")
-	UI.dropdown(t, "تصنيع البحر", {"Shark", "Monster", "Leviathan"}, S.seaCraft, function(v) S.seaCraft = v end, "seaCraft")
-	UI.toggle(t, "تصنيع البحر تلقائي", S.autoSeaCraft, function(v) S.autoSeaCraft = v end, "autoSeaCraft")
-	UI.toggle(t, "جمع Azure Ember", S.autoAzureEmber, function(v) S.autoAzureEmber = v end, "autoAzureEmber")
-	UI.toggle(t, "Frozen Dimension", S.autoFrozenDim, function(v) S.autoFrozenDim = v end, "autoFrozenDim")
-	UI.section(t, "الغارة ولاو والدانجون")
+	UI.toggle(t, "شراء قارب تلقائياً", S.autoBuyBoat, function(v) S.autoBuyBoat = v end, "autoBuyBoat")
+	UI.section(t, "الغارات (Raids) & Law")
 	UI.dropdown(t, "شريحة الغارة", DB.RaidChips, S.raidChip, function(v) S.raidChip = v end, "raidChip")
-	UI.toggle(t, "شراء شريحة تلقائي", S.autoBuyChip, function(v) S.autoBuyChip = v end, "autoBuyChip")
-	UI.toggle(t, "بدء الغارة تلقائي", S.autoStartRaid, function(v) S.autoStartRaid = v end, "autoStartRaid")
-	UI.toggle(t, "قتال داخل الغارة", S.autoRaid, function(v) S.autoRaid = v; if not v then World.stopFarmState() end end, "autoRaid")
-	UI.toggle(t, "الجزيرة التالية (1→5)", S.autoNextIsland, function(v) S.autoNextIsland = v end, "autoNextIsland")
-	UI.toggle(t, "أخذ فاكهة من الغارة", S.raidGetFruit, function(v) S.raidGetFruit = v end, "raidGetFruit")
-	UI.button(t, "فحص الاستيقاظ", function() Util.toast("Awaken", tostring(Net.comm("Awakener", "Check"))) end)
-	UI.button(t, "استيقاظ الفاكهة", function() Net.comm("Awakener", "Awaken") end)
-	UI.toggle(t, "شراء مايكروشيب لاو", S.autoStartLaw, function(v) S.autoStartLaw = v end, "autoStartLaw")
-	UI.toggle(t, "بدء معركة لاو", S.autoLaw, function(v) S.autoLaw = v end, "autoLaw")
-	UI.toggle(t, "قتل لاو تلقائي", S.autoKillLaw, function(v) S.autoKillLaw = v; if not v then World.stopFarmState() end end, "autoKillLaw")
-	UI.toggle(t, "الدانجون التلقائي", S.autoDungeon, function(v) S.autoDungeon = v; if not v then World.stopFarmState() end end, "autoDungeon")
+	UI.toggle(t, "شراء شريحة", S.autoBuyChip, function(v) S.autoBuyChip = v end, "autoBuyChip")
+	UI.toggle(t, "بدء الغارة", S.autoStartRaid, function(v) S.autoStartRaid = v end, "autoStartRaid")
+	UI.toggle(t, "أخذ فاكهة الغارة", S.raidGetFruit, function(v) S.raidGetFruit = v end, "raidGetFruit")
+	UI.toggle(t, "إكمال الغارة تلقائياً", S.autoRaid, function(v) S.autoRaid = v; if not v then World.stopFarmState() end end, "autoRaid")
+	UI.toggle(t, "الجزيرة التالية تلقائياً", S.autoNextIsland, function(v) S.autoNextIsland = v end, "autoNextIsland")
+	UI.toggle(t, "إيقاظ الفاكهة تلقائياً", S.autoAwaken, function(v) S.autoAwaken = v end, "autoAwaken")
+	UI.toggle(t, "شراء شريحة Law", S.autoStartLaw, function(v) S.autoStartLaw = v end, "autoStartLaw")
+	UI.toggle(t, "قتل Law تلقائياً", S.autoKillLaw, function(v) S.autoKillLaw = v; if not v then World.stopFarmState() end end, "autoKillLaw")
+	UI.toggle(t, "إكمال الدانجون تلقائياً", S.autoDungeon, function(v) S.autoDungeon = v; if not v then World.stopFarmState() end end, "autoDungeon")
 end
 
-do -- الأغراض والعرق والصيد والمتجر
-	local t = UI.tab("الأغراض والعرق", "🎁")
-	UI.section(t, "أسلحة وإكسسوارات")
-	UI.toggle(t, "فارم CDK", S.autoCDK, function(v) S.autoCDK = v; if not v then World.stopFarmState() end end, "autoCDK")
-	UI.toggle(t, "فارم TTK", S.autoTTK, function(v) S.autoTTK = v; if not v then World.stopFarmState() end end, "autoTTK")
-	UI.toggle(t, "فارم Rengoku", S.autoRengoku, function(v) S.autoRengoku = v; if not v then World.stopFarmState() end end, "autoRengoku")
+do -- الأغراض والإحصائيات
+	local t = UI.tab("الأغراض", "🎒")
+	UI.toggle(t, "سيف رينجوكو", S.autoRengoku, function(v) S.autoRengoku = v end, "autoRengoku")
+	UI.toggle(t, "سيف CDK", S.autoCDK, function(v) S.autoCDK = v end, "autoCDK")
+	UI.toggle(t, "سيف TTK", S.autoTTK, function(v) S.autoTTK = v end, "autoTTK")
 	UI.dropdown(t, "إكسسوار", DB.Accessories, S.accessory, function(v) S.accessory = v end, "accessory")
-	UI.toggle(t, "فارم الإكسسوار", S.autoAccessory, function(v) S.autoAccessory = v; if not v then World.stopFarmState() end end, "autoAccessory")
+	UI.toggle(t, "فارم الإكسسوار", S.autoAccessory, function(v) S.autoAccessory = v end, "autoAccessory")
 	UI.dropdown(t, "سلاح ناري", DB.Guns, S.gun, function(v) S.gun = v end, "gun")
-	UI.toggle(t, "فارم السلاح الناري", S.autoGun, function(v) S.autoGun = v; if not v then World.stopFarmState() end end, "autoGun")
-	UI.dropdown(t, "سيف / غرض", DB.Swords, S.otherItem, function(v) S.otherItem = v end, "otherItem")
-	UI.toggle(t, "فارم الغرض", S.autoOther, function(v) S.autoOther = v; if not v then World.stopFarmState() end end, "autoOther")
-	UI.toggle(t, "هاكي الملاحظة V2", S.autoObsV2, function(v) S.autoObsV2 = v end, "autoObsV2")
-	UI.section(t, "العرق والدوجو والبركان")
-	UI.toggle(t, "العرق V2 (الزهور + الخيميائي)", S.autoRaceV2, function(v) S.autoRaceV2 = v end, "autoRaceV2")
-	UI.toggle(t, "سحب الرافعة (Pull Lever)", S.autoPullLever, function(v) S.autoPullLever = v end, "autoPullLever")
-	UI.toggle(t, "تدريب V4 تلقائي", S.autoTrialV4, function(v) S.autoTrialV4 = v; if not v then World.stopFarmState() end end, "autoTrialV4")
-	UI.toggle(t, "جمع العتاد (Gear)", S.autoCollectGear, function(v) S.autoCollectGear = v end, "autoCollectGear")
-	UI.toggle(t, "مدرب الدوجو", S.autoDojo, function(v) S.autoDojo = v; if not v then World.stopFarmState() end end, "autoDojo")
-	UI.toggle(t, "صائد التنين", S.autoDragonHunter, function(v) S.autoDragonHunter = v; if not v then World.stopFarmState() end end, "autoDragonHunter")
-	UI.toggle(t, "محاكمة دراكو", S.autoDracoTrial, function(v) S.autoDracoTrial = v end, "autoDracoTrial")
-	UI.toggle(t, "تصنيع بركاني", S.autoVolcanoCraft, function(v) S.autoVolcanoCraft = v end, "autoVolcanoCraft")
-	UI.toggle(t, "مغناطيس بركاني", S.autoVolcanicMagnet, function(v) S.autoVolcanicMagnet = v end, "autoVolcanicMagnet")
-	UI.toggle(t, "قيادة لجزيرة البركان", S.autoDriveVolcano, function(v) S.autoDriveVolcano = v end, "autoDriveVolcano")
-	UI.toggle(t, "فارم الغولم", S.autoGolem, function(v) S.autoGolem = v; if not v then World.stopFarmState() end end, "autoGolem")
-	UI.section(t, "الصيد")
-	UI.dropdown(t, "صنارة", DB.Rods, S.fishRod, function(v) S.fishRod = v end, "fishRod")
-	UI.dropdown(t, "طُعم", DB.Baits, S.fishBait, function(v) S.fishBait = v end, "fishBait")
-	UI.toggle(t, "شراء الصنارة تلقائي", S.autoBuyRod, function(v) S.autoBuyRod = v end, "autoBuyRod")
+	UI.toggle(t, "فارم السلاح الناري", S.autoGun, function(v) S.autoGun = v end, "autoGun")
+	UI.section(t, "العرق والنقاط")
+	UI.toggle(t, "إكمال Race V2", S.autoRaceV2, function(v) S.autoRaceV2 = v end, "autoRaceV2")
+	UI.toggle(t, "إكمال Trial V4", S.autoTrialV4, function(v) S.autoTrialV4 = v end, "autoTrialV4")
+	UI.toggle(t, "سحب الرافعة", S.autoPullLever, function(v) S.autoPullLever = v end, "autoPullLever")
+	UI.dropdown(t, "النقاط (Stats)", DB.Stats, S.statName, function(v) S.statName = v end, "statName")
+	UI.slider(t, "الكمية", 1, 100, S.statAmount, function(v) S.statAmount = v end, "statAmount")
+	UI.toggle(t, "توزيع النقاط تلقائياً", S.autoStats, function(v) S.autoStats = v end, "autoStats")
+	UI.section(t, "الصيد (Fishing)")
+	UI.dropdown(t, "صنارة الصيد", DB.Rods, S.fishRod, function(v) S.fishRod = v end, "fishRod")
+	UI.dropdown(t, "الطُعم", DB.Baits, S.fishBait, function(v) S.fishBait = v end, "fishBait")
 	UI.toggle(t, "صيد تلقائي", S.autoFishing, function(v) S.autoFishing = v end, "autoFishing")
-	UI.toggle(t, "اصطياد (Catch)", S.autoCatch, function(v) S.autoCatch = v end, "autoCatch")
-	UI.toggle(t, "بيع السمك تلقائي", S.autoSellFish, function(v) S.autoSellFish = v end, "autoSellFish")
-	UI.toggle(t, "مهمة الصيد", S.autoCompleteFishQuest, function(v) S.autoCompleteFishQuest = v end, "autoCompleteFishQuest")
-	UI.toggle(t, "فتح الصناديق / NPC", S.autoOpenChestNPC, function(v) S.autoOpenChestNPC = v end, "autoOpenChestNPC")
-	UI.section(t, "المتجر والقتال")
-	for _, st in ipairs({
-		{"Advanced Combat", "BuyAdvancedCombat"}, {"Black Leg", "BuyBlackLeg"}, {"Electro", "BuyElectro"},
-		{"Fishman Karate", "BuyFishmanKarate"}, {"Dragon Breath", {"BlackbeardReward", "DragonClaw", "2"}},
-		{"Superhuman", "BuySuperhuman"}, {"Death Step", "BuyDeathStep"}, {"Sharkman Karate", "BuySharkmanKarate"},
-		{"Electric Claw", "BuyElectricClaw"}, {"Dragon Talon", "BuyDragonTalon"}, {"Godhuman", "BuyGodhuman"},
-		{"Sanguine Art", "BuySanguineArt"},
-	}) do
-		local nm, cmd = st[1], st[2]
-		UI.button(t, "شراء " .. nm, function() if type(cmd) == "table" then Net.comm(unpack(cmd)) else Net.comm(cmd) end end)
-	end
-	UI.button(t, "شراء Geppo", function() Net.comm("BuyHaki", "Geppo") end)
-	UI.button(t, "شراء Buso", function() Net.comm("BuyHaki", "Buso") end)
-	UI.button(t, "شراء Soru", function() Net.comm("BuyHaki", "Soru") end)
-	UI.button(t, "شراء Ken", function() Net.comm("KenTalk", "Buy") end)
-	UI.button(t, "Race Reroll", function() Net.comm("BlackbeardReward", "Reroll", "2") end)
-	UI.button(t, "Stat Refund", function() Net.comm("BlackbeardReward", "Refund", "2") end)
+	UI.toggle(t, "سحب السمكة", S.autoCatch, function(v) S.autoCatch = v end, "autoCatch")
+	UI.toggle(t, "بيع السمك", S.autoSellFish, function(v) S.autoSellFish = v end, "autoSellFish")
 end
 
-do -- الانتقال واللاعب والمهارات
-	local t = UI.tab("اللاعب والانتقال", "🗺️")
-	UI.section(t, "الانتقال بين الجزر والبحار")
-	local function iOpts()
+do -- الانتقال واللاعب
+	local t = UI.tab("الانتقال", "🗺️")
+	UI.section(t, "الجزر والـ NPCs")
+	local function islList()
 		local l, seen = {}, {}
 		for n in pairs(DB.Islands[SEA] or {}) do if not seen[n] then seen[n] = true; l[#l + 1] = n end end
 		for _, n in ipairs(DB.ExtraIslands[SEA] or {}) do if not seen[n] then seen[n] = true; l[#l + 1] = n end end
-		local mp = Svc.WS:FindFirstChild("Map"); if mp then for _, ch in ipairs(mp:GetChildren()) do if (ch:IsA("Model") or ch:IsA("BasePart")) and not seen[ch.Name] then seen[ch.Name] = true; l[#l + 1] = ch.Name end end end
 		table.sort(l); return l
 	end
-	UIx.islDrop = UI.dropdown(t, "الجزيرة", iOpts(), "", function(v) S.island = v end, "island")
-	UI.button(t, "✈️ طيران إلى الجزيرة", function() local p = Nav.islandPos(S.island); if p then Nav.goTo(p, S.tweenSpeed) end end)
-	UI.button(t, "⚡ انتقال ذكي إلى الجزيرة", function() local p = Nav.islandPos(S.island); if p then Nav.smartTP(p) end end)
-	UI.button(t, "البحر الأول", function() Net.comm("TravelMain") end)
-	UI.button(t, "البحر الثاني", function() Net.comm("TravelDressrosa") end)
-	UI.button(t, "البحر الثالث", function() Net.comm("TravelZou") end)
-	local function nOpts()
+	UIx.islDrop = UI.dropdown(t, "اختر الجزيرة", islList(), "", function(v) S.tpIsland = v end, "tpIsland")
+	UI.button(t, "انتقال إلى الجزيرة", function()
+		local p = Nav.islandPos(S.tpIsland)
+		if p then Nav.goTo(p, S.tweenSpeed) else Util.toast("الانتقال", "اختر جزيرة") end
+	end)
+	local function npcList()
 		local l, seen = {}, {}
-		for n in pairs(DB.NPCs[SEA] or {}) do if not seen[n] then seen[n] = true; l[#l + 1] = n end end
+		for k in pairs(DB.NPCs[SEA] or {}) do if not seen[k] then seen[k] = true; l[#l + 1] = k end end
 		local nf = Svc.WS:FindFirstChild("NPCs"); if nf then for _, m in ipairs(nf:GetChildren()) do if m:IsA("Model") and not seen[m.Name] then seen[m.Name] = true; l[#l + 1] = m.Name end end end
 		table.sort(l); return l
 	end
-	UIx.npcDrop = UI.dropdown(t, "الـ NPC", nOpts(), S.npc, function(v) S.npc = v end, "npc")
-	UI.button(t, "✈️ طيران إلى الـ NPC", function() local p = Nav.npcPos(S.npc); if p then Nav.goTo(p, S.tweenSpeed) end end)
-	UI.button(t, "تحديث الجزر والـ NPCs", function() UIx.islDrop.setOptions(iOpts()); UIx.npcDrop.setOptions(nOpts()) end)
-
-	UI.section(t, "الحركة")
-	UI.slider(t, "سرعة المشي", 16, 120, S.walkSpeed, function(v) S.walkSpeed = v; local h = Util.hum(); if h and not Util.boat() then h.WalkSpeed = v end end, "walkSpeed")
-	UI.slider(t, "قوة القفز", 50, 500, S.jumpPower, function(v) S.jumpPower = v; local h = Util.hum(); if h then h.UseJumpPower = true; h.JumpPower = v end end, "jumpPower")
-	UI.toggle(t, "نو كليب (Noclip)", S.noclip, function(v) S.noclip = v end, "noclip")
+	UIx.npcDrop = UI.dropdown(t, "اختر NPC", npcList(), "", function(v) S.tpNpc = v end, "tpNpc")
+	UI.button(t, "انتقال إلى NPC", function()
+		local p = Nav.npcPos(S.tpNpc)
+		if p then Nav.goTo(p, S.tweenSpeed) else Util.toast("الانتقال", "اختر NPC") end
+	end)
+	UI.button(t, "البحر الأول (Sea 1)", function() Net.comm("TravelMain") end)
+	UI.button(t, "البحر الثاني (Sea 2)", function() Net.comm("TravelDressrosa") end)
+	UI.button(t, "البحر الثالث (Sea 3)", function() Net.comm("TravelZou") end)
+	UI.section(t, "الحركة واللاعب")
+	UI.slider(t, "سرعة الانتقال الآمن", 100, 350, S.tweenSpeed, function(v) S.tweenSpeed = v end, "tweenSpeed")
+	UI.toggle(t, "استخدام البوابات تلقائياً", S.usePortals, function(v) S.usePortals = v end, "usePortals")
+	UI.slider(t, "سرعة المشي", 16, 120, S.walkSpeed, function(v) S.walkSpeed = v end, "walkSpeed")
+	UI.slider(t, "قوة القفز", 50, 200, S.jumpPower, function(v) S.jumpPower = v end, "jumpPower")
+	UI.toggle(t, "طيران حر (Fly)", S.fly, function(v) S.fly = v; if not v then Nav.stopFly() end end, "fly")
+	UI.slider(t, "سرعة الطيران", 40, 250, S.flySpeed, function(v) S.flySpeed = v end, "flySpeed")
+	UI.toggle(t, "Noclip", S.noclip, function(v) S.noclip = v end, "noclip")
 	UI.toggle(t, "قفز لا نهائي", S.infJump, function(v) S.infJump = v end, "infJump")
 	UI.toggle(t, "المشي على الماء", S.walkOnWater, function(v) S.walkOnWater = v end, "walkOnWater")
-	UI.toggle(t, "طيران حر (يدعم لمس الجوال بالكاميرا)", S.fly, function(v) S.fly = v end, "fly")
-	UI.slider(t, "سرعة الطيران الحر", 40, 250, S.flySpeed, function(v) S.flySpeed = v end, "flySpeed")
-	UI.toggle(t, "مضاد الخمول (Anti-AFK)", S.antiAfk, function(v) S.antiAfk = v end, "antiAfk")
-
-	UI.section(t, "اللاعبون و PvP والمهارات والستات")
-	local function pList()
-		local l = {}; for _, p in ipairs(Svc.Players:GetPlayers()) do if p ~= lp then l[#l + 1] = p.Name end end
-		table.sort(l); return l
-	end
-	UIx.pDrop = UI.dropdown(t, "لاعب", pList(), "", function(v) S.tpPlayer = v end, "tpPlayer")
-	UI.button(t, "طيران إلى اللاعب", function() local p = Svc.Players:FindFirstChild(S.tpPlayer); local hrp = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart"); if hrp then Nav.goTo(hrp.Position + Vector3.new(0, 5, 0), S.tweenSpeed) end end)
-	UI.button(t, "مراقبة / إلغاء مراقبة", function()
-		if S.spectate ~= "" then S.spectate = ""; local h = Util.hum(); if h and Svc.WS.CurrentCamera then Svc.WS.CurrentCamera.CameraSubject = h end
-		else local p = Svc.Players:FindFirstChild(S.tpPlayer); local ph = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid"); if ph and Svc.WS.CurrentCamera then S.spectate = p.Name; Svc.WS.CurrentCamera.CameraSubject = ph end end
-	end)
-	UI.toggle(t, "مهاجمة اللاعب (PvP)", S.attackPlayer, function(v) S.attackPlayer = v end, "attackPlayer")
-	UI.toggle(t, "المنطقة الآمنة", S.autoSafeZone, function(v) S.autoSafeZone = v end, "autoSafeZone")
-	Util.connect(Svc.Players.PlayerAdded, function() pcall(function() UIx.pDrop.setOptions(pList()) end) end)
-	Util.connect(Svc.Players.PlayerRemoving, function() pcall(function() UIx.pDrop.setOptions(pList()) end) end)
-	UI.toggle(t, "تشغيل السكلات تلقائياً", S.autoSkills, function(v) S.autoSkills = v end, "autoSkills")
-	UI.toggle(t, "Z", S.skillZ, function(v) S.skillZ = v end, "skillZ")
-	UI.toggle(t, "X", S.skillX, function(v) S.skillX = v end, "skillX")
-	UI.toggle(t, "C", S.skillC, function(v) S.skillC = v end, "skillC")
-	UI.toggle(t, "V", S.skillV, function(v) S.skillV = v end, "skillV")
-	UI.toggle(t, "F", S.skillF, function(v) S.skillF = v end, "skillF")
-	UI.slider(t, "فاصل السكلات", 0.1, 2, S.skillDelay, function(v) S.skillDelay = v end, "skillDelay")
-	UI.dropdown(t, "الإحصائية", DB.Stats, S.autoStat, function(v) S.autoStat = v end, "autoStat")
-	UI.slider(t, "نقاط كل مرة", 1, 100, S.autoStatAmount, function(v) S.autoStatAmount = v end, "autoStatAmount")
-	UI.toggle(t, "توزيع النقاط تلقائياً", S.autoStatOn, function(v) S.autoStatOn = v end, "autoStatOn")
+	local function plList() local l = {}; for _, p in ipairs(Svc.Players:GetPlayers()) do if p ~= lp then l[#l + 1] = p.Name end end; table.sort(l); return l end
+	UIx.pDrop = UI.dropdown(t, "لاعب", plList(), "", function(v) S.tpPlayer = v end, "tpPlayer")
+	UI.button(t, "تحديث اللاعبين", function() UIx.pDrop.setOptions(plList()) end)
+	UI.toggle(t, "مهاجمة اللاعب المحدد", S.attackPlayer, function(v) S.attackPlayer = v end, "attackPlayer")
 end
 
 do -- الإسب
 	local t = UI.tab("الإسب", "👁️")
+	UI.slider(t, "مدى ESP", 200, 5000, S.espRange, function(v) S.espRange = v end, "espRange")
 	UI.toggle(t, "اللاعبون", S.espPlayers, function(v) S.espPlayers = v end, "espPlayers")
-	UI.toggle(t, "الأعداء", S.espEnemies, function(v) S.espEnemies = v end, "espEnemies")
+	UI.toggle(t, "الوحوش", S.espEnemies, function(v) S.espEnemies = v end, "espEnemies")
 	UI.toggle(t, "البوسات", S.espBoss, function(v) S.espBoss = v end, "espBoss")
 	UI.toggle(t, "الفواكه", S.espFruits, function(v) S.espFruits = v end, "espFruits")
 	UI.toggle(t, "الصناديق", S.espChest, function(v) S.espChest = v end, "espChest")
-	UI.toggle(t, "هدايا الكريسماس", S.espGifts, function(v) S.espGifts = v end, "espGifts")
-	UI.toggle(t, "Sea Lairs / Relics", S.espSeaLairs, function(v) S.espSeaLairs = v end, "espSeaLairs")
-	UI.toggle(t, "أسرار الجزر", S.espSecrets, function(v) S.espSecrets = v end, "espSecrets")
-	UI.toggle(t, "الـ NPC", S.espNpcs, function(v) S.espNpcs = v end, "espNpcs")
-	UI.toggle(t, "زهور V2", S.espFlowers, function(v) S.espFlowers = v end, "espFlowers")
-	UI.toggle(t, "التوت", S.espBerries, function(v) S.espBerries = v end, "espBerries")
+	UI.toggle(t, "هدايا الكاندي الشغّالة", S.espGifts, function(v) S.espGifts = v end, "espGifts")
+	UI.toggle(t, "NPCs", S.espNpcs, function(v) S.espNpcs = v end, "espNpcs")
 	UI.toggle(t, "الجزر", S.espIsland, function(v) S.espIsland = v end, "espIsland")
-	UI.toggle(t, "السيوف الأسطورية", S.espSword, function(v) S.espSword = v end, "espSword")
-	UI.toggle(t, "Mirage", S.espMirage, function(v) S.espMirage = v end, "espMirage")
-	UI.toggle(t, "العتاد (Gear)", S.espGear, function(v) S.espGear = v end, "espGear")
 	UI.toggle(t, "وحوش البحر", S.espSea, function(v) S.espSea = v end, "espSea")
-	UI.toggle(t, "التاجر", S.espDealer, function(v) S.espDealer = v end, "espDealer")
-	UI.slider(t, "أقصى مسافة", 200, 20000, S.espRange, function(v) S.espRange = v end, "espRange")
 end
 
-do -- الإعدادات وقدرات Codex / Delta
-	local t = UI.tab("Codex / الإعدادات", "⚡")
-	UI.section(t, "قدرات Codex Turbo & Delta")
-	UI.label(t, "gethui: " .. (ENV.gethui and "✅" or "❌") .. " | cloneref: " .. (ENV.cloneref and "✅" or "❌") .. " | firesignal: " .. (ENV.firesignal and "✅" or "❌") .. " | isnetworkowner: " .. (ENV.isnetworkowner and "✅" or "❌"), UI.COL.text)
-	UI.label(t, "hookmetamethod: " .. (ENV.canHookAim and "✅" or "❌") .. " | getconnections: " .. (ENV.getconnections and "✅" or "❌") .. " | setfpscap: " .. (ENV.setfpscap and "✅" or "❌") .. " | queue_on_teleport: " .. (ENV.queue_on_teleport and "✅" or "❌"), UI.COL.muted)
-	UI.toggle(t, "حماية الواجهة في طبقة مخفية (gethui — عند إعادة التشغيل)", S.useHiddenUI, function(v) S.useHiddenUI = v end, "useHiddenUI")
-	UI.toggle(t, "فحص ملكية الشبكة عند السحب (isnetworkowner)", S.verifiedBring, function(v) S.verifiedBring = v end, "verifiedBring")
-	UI.toggle(t, "تصويب سكلات تلقائي متقدم (Codex Aim Hook)", S.codexAimHook, function(v)
-		S.codexAimHook = v
-		if v then
-			if ENV.canHookAim then
-				Combat.installCodexAimHook()
-				Util.toast("Codex Turbo", "تم تفعيل تصويب السكلات الذكي ✅")
-			else
-				S.codexAimHook = false
-				UI.syncKey("codexAimHook", false)
-				Util.toast("Codex Turbo", "hookmetamethod غير متوفر في هذا المنفّذ")
-			end
-		end
-	end, "codexAimHook")
-	if ENV.setfpscap then
-		UI.slider(t, "تحديد الفريمات (FPS Cap)", 15, 240, S.fpsCap, function(v) S.fpsCap = v; pcall(ENV.setfpscap, v) end, "fpsCap")
-	end
-	if ENV.queue_on_teleport then
-		UI.toggle(t, "إعادة تشغيل السكربت تلقائياً بعد Hop/Rejoin", S.autoReExec, function(v)
-			S.autoReExec = v
-			if v then
-				pcall(function()
-					ENV.queue_on_teleport('loadstring(game:HttpGet("https://raw.githubusercontent.com/the1venerable-stack/bf-legend/main/main.lua"))()')
-				end)
-			end
-		end, "autoReExec")
-	end
-
-	UI.section(t, "الواجهة والأداء والحفظ")
-	UI.slider(t, "حجم الواجهة %", 70, 130, math.floor(S.uiScale * 100), function(v) S.uiScale = v / 100; UI.fit() end, "uiScale", 100)
-	UI.toggle(t, "شاشة بيضاء لتوفير البطارية (AFK)", S.whiteScreen, applyWhite, "whiteScreen")
-	UI.button(t, "تحسين الفريمات (FPS Boost)", function()
-		pcall(function()
-			Svc.Light.FogEnd = 9e9; Svc.Light.GlobalShadows = false
-			for _, v in ipairs(Svc.WS:GetDescendants()) do
-				if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Smoke") or v:IsA("Fire") then v.Enabled = false
-				elseif v:IsA("BasePart") then v.Material = Enum.Material.SmoothPlastic end
-			end
-		end)
-		Util.toast("BF Legend", "تم تحسين الأداء ⚡")
-	end)
-	UI.toggle(t, "تبديل سيرفر تلقائي", S.autoHop, function(v) S.autoHop = v end, "autoHop")
-	UI.slider(t, "تأخير التبديل (ث)", 5, 120, S.hopDelay, function(v) S.hopDelay = v end, "hopDelay")
-	UI.toggle(t, "إعادة الدخول عند الطرد", S.autoRejoinKick, function(v) S.autoRejoinKick = v end, "autoRejoinKick")
-	UI.toggle(t, "حفظ تلقائي للإعدادات", S.autoSaveCfg, function(v) S.autoSaveCfg = v end, "autoSaveCfg")
-	UI.toggle(t, "تعيين نقطة الرسبون تلقائي", S.autoSpawn, function(v) S.autoSpawn = v end, "autoSpawn")
-	UI.toggle(t, "تبديل ألوان الهاكي", S.autoSpinHaki, function(v) S.autoSpinHaki = v end, "autoSpinHaki")
-	UI.toggle(t, "الوضع الآمن (Safe Mode)", S.safeMode, function(v)
-		S.safeMode = v
-		if v then
-			S.fastAttack, S.killAura, S.noclip, S.bringMobs = false, false, false, false
-			UI.syncKey("fastAttack", false); UI.syncKey("killAura", false); UI.syncKey("noclip", false); UI.syncKey("bringMobs", false)
-		end
-	end, "safeMode")
-	UI.toggle(t, "تعطيل الإشعارات", S.disableNotify, function(v) S.disableNotify = v end, "disableNotify")
-	UI.button(t, "💾 حفظ الإعدادات", function() Util.toast("BF Legend", Util.saveConfig() and "تم الحفظ ✅" or "الحفظ غير متاح") end)
-	UI.button(t, "📂 تحميل الإعدادات", function()
-		local d = Util.loadConfig()
-		if d then
-			for k, v in pairs(d) do if S[k] ~= nil and type(S[k]) == type(v) then S[k] = v end end
-			UI.refreshAll(); UI.fit(); applyWhite(S.whiteScreen)
-			Util.toast("BF Legend", "تم التحميل ✅")
-		else Util.toast("BF Legend", "لا يوجد ملف محفوظ") end
-	end)
-	UI.button(t, "🛑 إيقاف وحذف السكربت", function() if ENV.genv.__BFLegendStop then ENV.genv.__BFLegendStop() end end)
+do -- الإعدادات
+	local t = UI.tab("الإعدادات", "⚙️")
+	UI.slider(t, "حجم الواجهة %", 60, 125, math.floor(S.uiScale * 100), function(v) S.uiScale = v / 100; UI.fit() end, "uiScale", 100)
+	UI.slider(t, "حد الفريمات (FPS)", 15, 240, S.fpsCap, function(v) S.fpsCap = v; if ENV.setfpscap then pcall(ENV.setfpscap, v) end end, "fpsCap")
+	UI.toggle(t, "Codex Aim Hook", S.codexAimHook, function(v) S.codexAimHook = v; if v then Combat.installCodexAimHook() end end, "codexAimHook")
+	UI.toggle(t, "حفظ الإعدادات تلقائياً", S.autoSaveCfg, function(v) S.autoSaveCfg = v end, "autoSaveCfg")
+	UI.toggle(t, "شاشة AFK", S.whiteScreen, function(v) applyWhite(v) end, "whiteScreen")
+	UI.toggle(t, "Anti-AFK", S.antiAfk, function(v) S.antiAfk = v end, "antiAfk")
+	UI.toggle(t, "إعادة دخول تلقائية عند الانقطاع", S.autoRejoinKick, function(v) S.autoRejoinKick = v end, "autoRejoinKick")
+	UI.toggle(t, "الوضع الآمن (إيقاف FastHit)", S.safeMode, function(v) S.safeMode = v end, "safeMode")
+	UI.toggle(t, "إخفاء الإشعارات", S.disableNotify, function(v) S.disableNotify = v end, "disableNotify")
+	UI.button(t, "حفظ الإعدادات الآن", function() Util.toast("الإعدادات", Util.saveConfig() and "تم الحفظ ✅" or "غير مدعوم") end)
+	UI.button(t, "إيقاف وحذف السكربت", function() if type(ENV.genv.__BFLegend_Cleanup) == "function" then ENV.genv.__BFLegend_Cleanup() end end)
 end
 
--- ===================== 12) الإيقاف النظيف والتعافي =====================
-ENV.genv.__BFLegendStop = function()
+-- ===================== 12) Cleanup & Physics =====================
+ENV.genv.__BFLegend_Cleanup = function()
 	RT.stopped = true
-	S.codexAimHook = false
-	RT.aimLockPos = nil
-	Nav.cancelMove(); Nav.stopHover(); Nav.stopFly()
-	if RT.holdingW then RT.holdingW = false; pcall(function() Svc.VIM:SendKeyEvent(false, Enum.KeyCode.W, false, game) end) end
+	Nav.cancelMove(); Nav.stopHover(); Nav.stopFly(); Combat.clearActive()
 	if RT.waterPart then pcall(function() RT.waterPart:Destroy() end); RT.waterPart = nil end
 	local h = Util.hum()
 	if h then pcall(function() h.PlatformStand = false; if Svc.WS.CurrentCamera then Svc.WS.CurrentCamera.CameraSubject = h end end) end
@@ -3744,15 +3336,13 @@ ENV.genv.__BFLegendStop = function()
 end
 
 Util.connect(lp.CharacterAdded, function(nc)
-	Nav.cancelMove(); Nav.stopHover(); Nav.stopFly()
-	RT.currentMob, RT.lastKilledPos, RT.masteryFinishing, RT.modeFinishing = nil, nil, false, false
-	RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
+	Nav.cancelMove(); Nav.stopHover(); Nav.stopFly(); Combat.clearActive()
+	RT.currentMob, RT.lastKilledPos, RT.equippedMode = nil, nil, ""
+	RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, nil, 0, 0
 	RT.giftCandidates, RT.candyCandidates, RT.giftStatusText = {}, {}, ""
 	table.clear(RT.waveSet)
 	task.spawn(function()
-		local h = nc:WaitForChild("Humanoid", 10)
-		nc:WaitForChild("HumanoidRootPart", 10)
-		task.wait(0.3)
+		local h = nc:WaitForChild("Humanoid", 10); nc:WaitForChild("HumanoidRootPart", 10); task.wait(0.3)
 		if RT.stopped or not h then return end
 		if S.walkSpeed ~= 16 then h.WalkSpeed = S.walkSpeed end
 		if S.jumpPower ~= 50 then h.UseJumpPower = true; h.JumpPower = S.jumpPower end
@@ -3765,39 +3355,23 @@ Util.connect(Svc.GS.ErrorMessageChanged, function(msg)
 	end
 end)
 
--- تعطيل Idled الحقيقي على Codex/Delta عند توفر getconnections
-if S.antiAfk and ENV.getconnections then
-	pcall(function()
-		for _, c in ipairs(ENV.getconnections(lp.Idled)) do
-			if c.Disable then c:Disable(); RT.afkDisabled = true end
-		end
-	end)
-end
-
--- ===================== 13) الفيزياء والتثبيت =====================
 Util.connect(Svc.Run.Stepped, function()
 	if not S.safeMode and (S.noclip or RT.isMoving or RT.isHover or World.anyHoverActive() or S.autoFruitFly or S.fruitSniper) and lp.Character then
-		pcall(function()
-			for _, p in ipairs(lp.Character:GetDescendants()) do
-				if p:IsA("BasePart") then p.CanCollide = false end
-			end
-		end)
+		for _, p in ipairs(lp.Character:GetDescendants()) do
+			if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
+		end
 	end
 end)
 
 Util.connect(Svc.Run.Heartbeat, function()
-	if RT.isHover and not World.anyHoverActive() then Nav.stopHover() end
-	local r = Util.root()
-	if not r then return end
-	if RT.isMoving then
-		r.AssemblyLinearVelocity = Vector3.zero; r.AssemblyAngularVelocity = Vector3.zero
-	end
+	if RT.stopped then return end
+	if RT.isHover and not World.anyHoverActive() then Nav.stopHover(); Combat.clearActive() end
+	local r, h = Util.root(), Util.hum()
+	if not r or not h or h.Health <= 0 then return end
 	if RT.isHover and RT.hoverPos and not RT.isMoving then
-		local ch = Util.hum()
-		if ch and not ch.PlatformStand then ch.PlatformStand = true end
 		if not RT.farmBV or RT.farmBV.Parent ~= r then
 			if RT.farmBV then pcall(function() RT.farmBV:Destroy() end) end
-			local bv = Instance.new("BodyVelocity"); bv.Name = "BFLFarmHold"; bv.MaxForce = Vector3.new(9e9, 9e9, 9e9); bv.Velocity = Vector3.zero; bv.Parent = r
+			local bv = Instance.new("BodyVelocity"); bv.Name = "BFLHover"; bv.MaxForce = Vector3.new(1e5, 1e5, 1e5); bv.Velocity = Vector3.zero; bv.Parent = r
 			RT.farmBV = bv
 		end
 		r.AssemblyLinearVelocity = Vector3.zero; r.AssemblyAngularVelocity = Vector3.zero
@@ -3807,19 +3381,21 @@ Util.connect(Svc.Run.Heartbeat, function()
 		else
 			r.CFrame = CFrame.new(RT.hoverPos) * (r.CFrame - r.CFrame.Position)
 		end
+		if not h.PlatformStand then pcall(function() h.PlatformStand = true end) end
 	elseif RT.farmBV then
 		pcall(function() RT.farmBV:Destroy() end); RT.farmBV = nil
+		if not RT.isMoving and not S.fly then pcall(function() h.PlatformStand = false end) end
 	end
 end)
 
--- ===================== 14) منسق المهام الرئيسي (Priority Dispatcher) =====================
+-- ===================== 13) Single Priority Task Dispatcher =====================
 local lastFN, lastEH, lastDH, lastBH = 0, 0, 0, 0
 local TASKS = {
 	{name = "صائد الفاكهة", fn = function()
 		if (S.fruitSniper or S.fruitSniperTP) and S.fruitTarget ~= "" then
 			local f, hn = World.nearestFruit(S.fruitTarget)
 			if f and hn then
-				if os.clock() - lastFN > 8 then lastFN = os.clock(); Util.toast("فاكهة مستهدفة", f.Name .. " 🍇") end
+				if os.clock() - lastFN > 8 then lastFN = os.clock(); Util.toast("فاكهة مستهدفة", f.Name) end
 				if S.fruitSniperTP then Nav.smartTP(hn.Position + Vector3.new(0, 2, 0)); Nav.touch(hn)
 				elseif Nav.goTo(hn.Position + Vector3.new(0, 3, 0), S.tweenSpeed, function() return not S.fruitSniper end) then Nav.touch(hn, true) end
 				return true
@@ -3828,7 +3404,7 @@ local TASKS = {
 		if S.autoFruitTP or S.autoFruitFly then
 			local f, hn = World.nearestFruit()
 			if f and hn then
-				if os.clock() - lastFN > 5 then lastFN = os.clock(); Util.toast("فاكهة", f.Name .. " 🍇") end
+				if os.clock() - lastFN > 5 then lastFN = os.clock(); Util.toast("فاكهة", f.Name) end
 				if S.autoFruitTP then Nav.smartTP(hn.Position + Vector3.new(0, 2, 0)); Nav.touch(hn)
 				elseif Nav.goTo(hn.Position + Vector3.new(0, 3, 0), S.tweenSpeed, function() return not S.autoFruitFly end) then Nav.touch(hn, true) end
 				return true
@@ -3842,80 +3418,64 @@ local TASKS = {
 			local r = Util.root(); if not r then return false end
 			local m = Combat.nearestEnemy(r.Position, 1800)
 			if m then Combat.bring(m.HumanoidRootPart.Position, nil, S.bringRadius); Combat.attackMob(m, nil, function() return not S.autoRaid end); return true end
-			if S.autoNextIsland then
-				local np = World.nextRaidIsland(r.Position)
-				if np then Nav.stopHover(); Nav.goTo(np, S.tweenSpeed, function() return not S.autoRaid end); return true end
-			end
+			if S.autoNextIsland then local np = World.nextRaidIsland(r.Position); if np then Nav.stopHover(); Nav.goTo(np, S.tweenSpeed, function() return not S.autoRaid end); return true end end
 		else table.clear(RT.visitedRaidIslands) end
 		if S.autoKillLaw then if World.huntBoss("Order", function() return not S.autoKillLaw end) then return true end; local m = Combat.findMob("Law"); if m then Combat.attackMob(m, nil, function() return not S.autoKillLaw end); return true end end
 		if S.autoDungeon then
-			local m = Combat.nearestEnemy(nil, 2500)
-			if m then Combat.attackMob(m, nil, function() return not S.autoDungeon end); return true end
+			local m = Combat.nearestEnemy(nil, 2500); if m then Combat.attackMob(m, nil, function() return not S.autoDungeon end); return true end
 			local rel = Nav.findByName({"relic", "up", "stair", "portal"}, 1800, Svc.WS)
 			if rel then Nav.goTo(rel.Position + Vector3.new(0, 4, 0), S.tweenSpeed, function() return not S.autoDungeon end); Nav.touch(rel, true); return true end
 		end
 		return false
 	end},
 
-	{name = "الأحداث 2026", fn = function()
+	{name = "هدايا الكاندي والأحداث", fn = function()
 		if S.autoKrampus and World.huntBoss("Krampus", function() return not S.autoKrampus end) then return true end
 		if S.autoChristmas then
 			local b = Combat.findMob("Krampus"); if b then Combat.attackMob(b, nil, function() return not S.autoChristmas end, S.bossWeaponMode); return true end
-			local f = Combat.findMob("Elf") or Combat.findMob("Grinch") or Combat.findMob("Santa") or Combat.findMob("Nutcracker") or Combat.findMob("Gingerbread")
-			if f then Combat.bring(f.HumanoidRootPart.Position, nil, S.bringRadius); Combat.attackMob(f, nil, function() return not S.autoChristmas end, S.farmWeaponMode); return true end
 		end
 		if S.autoGiftBoxes or S.autoChristmas then
 			local stopFn = function() return not (S.autoGiftBoxes or S.autoChristmas) end
-			-- 1) إذا قُفلنا على هدية، اقتل كل البوتات (Present Thief / Boxed Snowman / Evil Elf / Present Goon / Runaway Elf) حولها أولاً
+			-- 1) Locked gift area: clear ALL guard mobs safely above first!
 			if RT.lockedGiftPos then
 				local guard = World.findGiftGuardMob(RT.lockedGiftPos, 190)
 				if guard then
-					RT.lockedGiftSince = os.clock()
-					RT.lockedGiftGraceUntil = 0
+					RT.lockedGiftSince = os.clock(); RT.lockedGiftGraceUntil = 0
 					RT.giftStatusText = "قتل بوت الهدية: " .. guard.Name
 					local ghrp = guard:FindFirstChild("HumanoidRootPart")
 					if ghrp then Combat.bring(ghrp.Position, nil, S.bringRadius) end
 					Combat.attackMob(guard, nil, stopFn, S.farmWeaponMode)
 					return true
 				end
-				-- 2) تحقق إن كانت الهدية نفسها لا تزال شغّالة بلمعان أو دم
+				-- 2) Break / finish locked active gift close-range
 				local g = RT.lockedGift
 				if g and g.Parent and (os.clock() - RT.lockedGiftSince < 25) then
-					local gp = g:IsA("BasePart") and g or (g:FindFirstChild("HumanoidRootPart") or g:FindFirstChildWhichIsA("BasePart", true))
-					if gp and World.hasActiveGiftSignal(g, gp) then
-						RT.lockedGiftPos = gp.Position
-						RT.lockedGiftGraceUntil = 0
+					local act, vp = World.hasActiveGiftSignal(g)
+					if act and vp then
+						RT.lockedGiftPart = vp; RT.lockedGiftPos = vp.Position; RT.lockedGiftGraceUntil = 0
 						RT.giftStatusText = "كسر الهدية: " .. g.Name
 						local gh = g:FindFirstChildOfClass("Humanoid")
-						if gh and gh.Health > 0 then
-							Combat.attackMob(g, nil, stopFn, S.farmWeaponMode)
-						else
-							Combat.attackGiftTarget(g, gp, stopFn)
-						end
+						if gh and gh.Health > 0 then Combat.attackMob(g, nil, stopFn, S.farmWeaponMode)
+						else Combat.attackGiftTarget(g, vp, stopFn) end
 						return true
 					end
 				end
-				-- مهلة انتظار لظهور البوتات التي ترسبن بعد فتح/تدمير الهدية مباشرة
+				-- 3) 2.5s grace window for delayed mob spawns after gift breaks
 				if RT.lockedGiftGraceUntil == 0 then
 					RT.lockedGiftGraceUntil = os.clock() + 2.5
 					RT.giftStatusText = "انتظار بوتات الهدية..."
-					return true
-				elseif os.clock() < RT.lockedGiftGraceUntil then
-					return true
-				end
+					Combat.clearActive(); return true
+				elseif os.clock() < RT.lockedGiftGraceUntil then return true end
 				if g then RT.visitedGifts[g] = os.clock() + 12 end
-				RT.lockedGift, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, 0, 0
+				RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, nil, 0, 0
 			end
 
-			-- 2.5) أي بوت من بوتات الهدايا (Present Thief / Boxed Snowman / Evil Elf / Present Goon / Runaway Elf) ظاهر في Enemies
+			-- 4) Any gift-spawned mob anywhere in Enemies (Present Thief, Boxed Snowman, Evil Elf, Present Goon, Runaway Elf)
 			local em = World.findGiftEventMob(12000)
 			if em then
 				local ehrp = em:FindFirstChild("HumanoidRootPart")
 				if ehrp then
-					RT.lockedGift = nil
-					RT.lockedGiftPos = ehrp.Position
-					RT.lockedGiftSince = os.clock()
-					RT.lockedGiftGraceUntil = 0
+					RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, ehrp.Position, os.clock(), 0
 					RT.giftStatusText = "مطاردة: " .. em.Name
 					Combat.bring(ehrp.Position, nil, S.bringRadius)
 					Combat.attackMob(em, nil, stopFn, S.farmWeaponMode)
@@ -3923,40 +3483,37 @@ local TASKS = {
 				end
 			end
 
-			-- 3) البحث الخفيف غير المعلّق عن هدية شغّالة (مباشرة + CollectionService + كاش خلفي)
+			-- 5) Nearest active glowing gift box (transparency-safe!)
 			local gi, gp, isMob = World.findActiveGift(12000)
 			if gi and gp then
-				RT.lockedGift = gi
-				RT.lockedGiftPos = gp.Position
-				RT.lockedGiftSince = os.clock()
-				RT.lockedGiftGraceUntil = 0
+				RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = gi, gp, gp.Position, os.clock(), 0
 				RT.giftStatusText = "هدية شغّالة: " .. gi.Name
-				if isMob then
-					Combat.attackMob(gi, nil, stopFn, S.farmWeaponMode)
-				else
-					Combat.attackGiftTarget(gi, gp, stopFn)
-				end
+				if isMob then Combat.attackMob(gi, nil, stopFn, S.farmWeaponMode) else Combat.attackGiftTarget(gi, gp, stopFn) end
 				return true
 			end
 
-			-- 4) جمع قطع الكاندي المتاحة إن وُجدت
+			-- 6) Loose Candy drop if present
 			local ci, cp = World.findCandyDrop(12000)
 			if ci and cp then
 				RT.giftStatusText = "جمع كاندي: " .. ci.Name
 				Nav.goTo(cp.Position + Vector3.new(0, 3, 0), S.tweenSpeed, stopFn)
 				if cp.Parent then Nav.touch(cp, true) end
-				local pr = ci:FindFirstChildWhichIsA("ProximityPrompt", true)
-				if pr and pr.Enabled then Nav.prompt(pr) end
+				local pr = ci:FindFirstChildWhichIsA("ProximityPrompt", true); if pr and pr.Enabled then Nav.prompt(pr) end
 				RT.visitedGifts[ci] = os.clock() + 8
 				return true
 			end
 
-			-- 5) التنقّل الذكي بين جزر البحر الحالي (البحر 1 / 2 / 3) لتفعيل StreamingEnabled وإيجاد الهدايا الملوّنة
+			-- 7) Smart Sea 1/2/3 island patrol (WAITS for current island scan to finish before moving!)
 			local patrol = S.giftIslandPatrol and DB.GiftPatrol[SEA]
 			if patrol and #patrol > 0 then
-				World.startGiftScanIfNeeded(false)
-				if os.clock() < (RT.giftPatrolWaitUntil or 0) then
-					return true
+				World.startGiftScan(false)
+				local now = os.clock()
+				if RT.giftPatrolArrivedAt > 0 then
+					local waited = now - RT.giftPatrolArrivedAt
+					local scanFinished = (RT.scanDoneAt >= RT.giftPatrolArrivedAt)
+					if (waited < 1.8) or (not scanFinished and now < RT.giftPatrolMaxWait) then
+						return true
+					end
 				end
 				RT.giftPatrolIdx = (RT.giftPatrolIdx % #patrol) + 1
 				local stopPt = patrol[RT.giftPatrolIdx]
@@ -3966,16 +3523,17 @@ local TASKS = {
 					Nav.goTo(targetPos, S.tweenSpeed, function()
 						return stopFn() or World.findGiftEventMob(12000) ~= nil or World.findActiveGift(12000) ~= nil
 					end)
-					RT.giftPatrolWaitUntil = os.clock() + 2.2
-					World.startGiftScanIfNeeded(true)
+					RT.giftPatrolArrivedAt = os.clock()
+					RT.giftPatrolMaxWait = RT.giftPatrolArrivedAt + 6.0
+					World.startGiftScan(true)
 					return true
 				end
 			end
-			RT.giftStatusText = RT.giftScanRunning and "فحص خفيف في الخلفية..." or ("بانتظار هدية شغّالة (بحر " .. SEA .. ")")
+			RT.giftStatusText = RT.giftScanRunning and "فحص الجزيرة..." or ("بانتظار هدية (بحر " .. SEA .. ")")
 		end
 		if S.autoPresentDrop then
-			local xp = Nav.islandPos("North Pole") or Nav.islandPos("Christmas Island")
-			local r = Util.root(); if xp and r and (r.Position - xp).Magnitude > 40 then Nav.goTo(xp, S.tweenSpeed); return true end
+			local xp, r = Nav.islandPos("North Pole") or Nav.islandPos("Christmas Island"), Util.root()
+			if xp and r and (r.Position - xp).Magnitude > 40 then Nav.goTo(xp, S.tweenSpeed); return true end
 		end
 		if S.autoSantaDelivery then
 			local ch = Nav.findByName({"chimney", "santa", "delivery"}, 7000, Svc.WS:FindFirstChild("Map") or Svc.WS)
@@ -4002,9 +3560,8 @@ local TASKS = {
 		end
 		if S.autoElite or S.eliteHop then
 			local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do local nl = m.Name:lower(); if nl:find("diablo", 1, true) or nl:find("deandre", 1, true) or nl:find("urban", 1, true) then local h = m:FindFirstChildOfClass("Humanoid"); if h and h.Health > 0 then if not Quest.visible() then Net.comm("EliteHunter") end; Combat.attackMob(m, nil, function() return not (S.autoElite or S.eliteHop) end, S.bossWeaponMode); return true end end end end
-			for _, m in ipairs(Svc.RS:GetChildren()) do local nl = m.Name:lower(); if nl:find("diablo", 1, true) or nl:find("deandre", 1, true) or nl:find("urban", 1, true) then local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); if p then if not Quest.visible() then Net.comm("EliteHunter") end; Nav.goTo(p.Position + Vector3.new(0, 20, 0), S.tweenSpeed); return true end end end
 			if S.autoElite and not Quest.visible() and SEA == 3 and os.clock() - lastEH > 15 then
-				lastEH = os.clock(); local np = Vector3.new(-5419, 314, -2823); local r = Util.root(); if r and (r.Position - np).Magnitude > 40 then Nav.goTo(np, S.tweenSpeed) end; Net.comm("EliteHunter")
+				lastEH = os.clock(); local np, r = Vector3.new(-5419, 314, -2823), Util.root(); if r and (r.Position - np).Magnitude > 40 then Nav.goTo(np, S.tweenSpeed) end; Net.comm("EliteHunter")
 			elseif S.eliteHop and os.clock() - lastEH > S.hopDelay then lastEH = os.clock(); Net.comm("EliteHunter"); Nav.serverHop(true) end
 		end
 		return false
@@ -4018,7 +3575,7 @@ local TASKS = {
 		end
 		if (S.autoCakePrince or S.doughKingHop) and SEA == 3 then
 			local b = Combat.findMob("Dough King") or Combat.findMob("Cake Prince")
-			if b then Combat.attackMob(b); return true
+			if b then Combat.attackMob(b, nil, nil, S.bossWeaponMode); return true
 			elseif S.doughKingHop and os.clock() - lastDH > S.hopDelay then lastDH = os.clock(); Nav.serverHop(true); return true
 			elseif S.autoCakePrince then
 				local m = Combat.findMob("Cookie Crafter") or Combat.findMob("Cake Guard") or Combat.findMob("Baking Staff") or Combat.findMob("Head Baker")
@@ -4031,28 +3588,17 @@ local TASKS = {
 			if m then Combat.bring(m.HumanoidRootPart.Position, nil, S.bringRadius); Combat.attackMob(m); return true
 			else Nav.goTo(Vector3.new(-9505, 172, 6158), S.tweenSpeed); return true end
 		end
-		if S.volcano or S.kitsune or S.sukuna or S.yinyang or S.mirage or S.autoGolem or S.autoDojo or S.autoDragonHunter then
+		if S.volcano or S.kitsune or S.sukuna or S.yinyang or S.mirage then
 			local keys = {}
 			if S.volcano then for _, k in ipairs({"volcano","prehistoric","dino","tyrant","lava","stone","hideous"}) do keys[#keys+1] = k end end
-			if S.kitsune then keys[#keys+1] = "kitsune" end; if S.sukuna then keys[#keys+1] = "sukuna" end
-			if S.yinyang then keys[#keys+1] = "yin"; keys[#keys+1] = "yang" end; if S.mirage then keys[#keys+1] = "mirage" end
-			if S.autoGolem then keys[#keys+1] = "golem" end; if S.autoDojo then keys[#keys+1] = "dojo"; keys[#keys+1] = "dragon hunter" end
-			if S.autoDragonHunter then keys[#keys+1] = "dragon" end
+			if S.kitsune then keys[#keys+1] = "kitsune" end
+			if S.sukuna then keys[#keys+1] = "sukuna" end
+			if S.yinyang then keys[#keys+1] = "yin"; keys[#keys+1] = "yang" end
+			if S.mirage then keys[#keys+1] = "mirage" end
 			local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do local h = m:FindFirstChildOfClass("Humanoid"); if h and h.Health > 0 then local nl = m.Name:lower(); for _, k in ipairs(keys) do if nl:find(k, 1, true) then Combat.attackMob(m); return true end end end end end
 		end
 		if S.seaAttack or S.autoShark then
-			local sf = Util.seaBeasts(); if sf then for _, m in ipairs(sf:GetChildren()) do if not S.autoShark or m.Name:lower():find("shark", 1, true) or S.seaAttack then local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); local h = m:FindFirstChildOfClass("Humanoid"); if p and (not h or h.Health > 0) then Nav.goTo(p.Position + Vector3.new(0, 26, 0), 340); Combat.equipBest(); Combat.buso(); if not Combat.hitSea(p.Position, 160) then Combat.click() end; return true end end end end
-		end
-		return false
-	end},
-
-	{name = "PvP", fn = function()
-		local tn = (S.attackPlayer and S.tpPlayer ~= "" and S.tpPlayer) or (S.autoKillPlayerQuest and S.questPlayer ~= "" and S.questPlayer) or ""
-		if tn ~= "" then
-			local p = Svc.Players:FindFirstChild(tn)
-			local hrp = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
-			local h = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
-			if hrp and h and h.Health > 0 then Nav.goTo(hrp.Position + Vector3.new(0, 7, 0), 340); Combat.equipBest(); Combat.buso(); Combat.aim(hrp.Position); Combat.click(); return true end
+			local sf = Util.seaBeasts(); if sf then for _, m in ipairs(sf:GetChildren()) do local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); local h = m:FindFirstChildOfClass("Humanoid"); if p and (not h or h.Health > 0) then Nav.goTo(p.Position + Vector3.new(0, 26, 0), 340); Combat.equipMode(S.bossWeaponMode); Combat.buso(); if not Combat.hitSea(p.Position, 160) then Combat.fireSafeTap(p.Position) end; return true end end end
 		end
 		return false
 	end},
@@ -4079,7 +3625,6 @@ local TASKS = {
 			local m = Combat.nearestEnemy(); if m then Combat.attackMob(m); return true end
 		end
 		if S.autoGun and S.gun ~= "" and not Util.getTool(S.gun) then Util.equipTool(S.gun); local m = Combat.nearestEnemy(); if m then Combat.attackMob(m); return true end end
-		if S.autoOther and S.otherItem ~= "" and not Util.getTool(S.otherItem) then Util.equipTool(S.otherItem); local m = Combat.nearestEnemy(); if m then Combat.attackMob(m); return true end end
 		if S.autoTrialV4 then local m = Combat.nearestEnemy(nil, 1800); if m then Combat.attackMob(m); return true end end
 		if S.autoSeaLairs then
 			local lb = Combat.findMob("Abyss Walker") or Combat.findMob("Ashen Tyrant") or Combat.findMob("Terror of the Skies") or Combat.findMob("Frost Warden")
@@ -4089,25 +3634,19 @@ local TASKS = {
 			local lm = Nav.findModelByName({"sea lair","lair","sea dungeon"}, 12000, Svc.WS:FindFirstChild("Map") or Svc.WS)
 			if lm then local p, r = lm:FindFirstChildWhichIsA("BasePart", true), Util.root(); if p and r and (r.Position - p.Position).Magnitude > 140 then Nav.goTo(p.Position + Vector3.new(0, 20, 0), S.tweenSpeed); return true end; local m = Combat.nearestEnemy(p and p.Position, 1200); if m then Combat.attackMob(m); return true end end
 		end
-		if S.autoDriveVolcano then local vm = Nav.findModelByName({"prehistoric","volcano island"}, 18000, Svc.WS:FindFirstChild("Map") or Svc.WS); if vm then local p, r = vm:FindFirstChildWhichIsA("BasePart", true), Util.root(); if p and r and (r.Position - p.Position).Magnitude > 80 then Nav.goTo(p.Position + Vector3.new(0, 30, 0), S.tweenSpeed); return true end end end
-		if S.autoFrozenDim then local fm = Nav.findModelByName({"frozen dimension"}, 18000, Svc.WS:FindFirstChild("Map") or Svc.WS); if fm then local p, r = fm:FindFirstChildWhichIsA("BasePart", true), Util.root(); if p and r and (r.Position - p.Position).Magnitude > 80 then Nav.goTo(p.Position + Vector3.new(0, 24, 0), S.tweenSpeed); return true end end end
 		if S.autoPullLever then local lv = Nav.findByName({"lever"}, 3500, Svc.WS); if lv then Nav.goTo(lv.Position + Vector3.new(0, 3, 0), S.tweenSpeed); Nav.clicks(lv.Parent or lv); Nav.prompt(lv:FindFirstChildWhichIsA("ProximityPrompt", true)); return true end end
-		if S.autoSafeZone then local sz, r = Nav.findByName({"safe zone","safezone"}, 5000, Svc.WS), Util.root(); if sz and r and (r.Position - sz.Position).Magnitude > 30 then Nav.goTo(sz.Position + Vector3.new(0, 6, 0), S.tweenSpeed); return true end end
 		if S.autoRaceV2 and SEA == 2 then
 			if not Util.getTool("Flower 1") and not Util.getTool("Flower 2") and not Util.getTool("Flower 3") then Net.comm("Alchemist", "1"); Net.comm("Alchemist", "2") end
-			for _, fn in ipairs({"Flower1", "Flower2"}) do
-				local fl = Svc.WS:FindFirstChild(fn) or (Svc.WS:FindFirstChild("Map") and Svc.WS.Map:FindFirstChild(fn, true))
-				if fl then local p = fl:IsA("BasePart") and fl or fl:FindFirstChildWhichIsA("BasePart", true); if p and p.Transparency < 1 then Nav.goTo(p.Position + Vector3.new(0, 3, 0), S.tweenSpeed); Nav.touch(p, true); return true end end
-			end
+			for _, fn in ipairs({"Flower1", "Flower2"}) do local fl = Svc.WS:FindFirstChild(fn); if fl then local p = World.findVisiblePart(fl); if p then Nav.goTo(p.Position + Vector3.new(0, 3, 0), S.tweenSpeed); Nav.touch(p, true); return true end end end
 			local sw = Combat.findMob("Swan Pirate"); if sw and not Util.getTool("Flower 3") then Combat.bring(sw.HumanoidRootPart.Position, "Swan Pirate", S.bringRadius); Combat.attackMob(sw); return true end
 		end
 		return false
 	end},
 
 	{name = "الماستري", fn = function()
-		if not (S.smartMastery or S.autoMasteryFruit or S.autoMasterySword or S.autoMasteryGun) then RT.masteryFinishing, RT.aimLockPos = false, nil; return false end
+		if not (S.smartMastery or S.autoMasteryFruit or S.autoMasterySword or S.autoMasteryGun) then RT.masteryFinishing = false; return false end
 		local function active() return S.smartMastery or S.autoMasteryFruit or S.autoMasterySword or S.autoMasteryGun end
-		local r = Util.root(); if not r then Nav.stopHover(); RT.masteryFinishing = false; return false end
+		local r = Util.root(); if not r then Nav.stopHover(); Combat.clearActive(); return false end
 		local mob, qA, mFilt = nil, nil, nil
 		if S.smartMastery and S.masterySource == "وحش المهمة (Auto Quest)" then
 			local q = Quest.forLevel(Util.lvl())
@@ -4115,8 +3654,8 @@ local TASKS = {
 		elseif S.smartMastery and S.masterySource == "الوحش المحدد" and S.farmMob ~= "" then
 			mFilt = S.farmMob; mob = Combat.findMob(S.farmMob)
 		else
-			if RT.currentMob and RT.currentMob.Parent and RT.currentMob:FindFirstChildOfClass("Humanoid") and RT.currentMob:FindFirstChildOfClass("Humanoid").Health > 0 and RT.currentMob:FindFirstChild("HumanoidRootPart") then mob = RT.currentMob
-			else mob = Combat.nearestEnemy(RT.lastKilledPos or r.Position); RT.currentMob = mob end
+			mob = (RT.currentMob and RT.currentMob.Parent and RT.currentMob:FindFirstChildOfClass("Humanoid") and RT.currentMob:FindFirstChildOfClass("Humanoid").Health > 0) and RT.currentMob or Combat.nearestEnemy(RT.lastKilledPos or r.Position)
+			RT.currentMob = mob
 		end
 		if not mob then
 			RT.masteryFinishing = false
@@ -4126,7 +3665,7 @@ local TASKS = {
 				if #sp > 0 then RT.spawnPatrolIdx = (RT.spawnPatrolIdx % #sp) + 1 end
 				local wh = wa + Vector3.new(0, math.max(12, S.farmHeight), 0)
 				if (r.Position - wh).Magnitude > 22 then RT.isHover = false; Nav.goTo(wh, S.tweenSpeed, function() return not active() or #Quest.aliveMobs(mFilt, wa, 4500) > 0 end) end
-				if active() then RT.hoverPos, RT.lookTarget, RT.isHover = wh, wa, true; Combat.equipMelee(); Combat.buso() end
+				if active() then RT.hoverPos, RT.lookTarget, RT.isHover = wh, wa, true; Combat.equipMode("بوكسات"); Combat.buso() end
 				return true
 			end
 			return false
@@ -4135,59 +3674,22 @@ local TASKS = {
 		if not mh or not mhrp or mh.Health <= 0 then RT.masteryFinishing = false; return true end
 		RT.lastMobPos = mhrp.Position
 		if S.bringMobs then Combat.bring(mhrp.Position, mFilt, S.bringRadius) end
-		local off = Combat.offset()
-		local tp = mhrp.Position + off
-		if (r.Position - tp).Magnitude > 28 then
-			RT.isHover, RT.masteryFinishing = false, false
-			Nav.goTo(tp, S.tweenSpeed, function()
-				if not active() then return true end
-				local ch, chrp = mob:FindFirstChildOfClass("Humanoid"), mob:FindFirstChild("HumanoidRootPart")
-				if not mob.Parent or not ch or ch.Health <= 0 or not chrp then return true end
-				local nr = Util.root(); return nr and (nr.Position - (chrp.Position + off)).Magnitude <= 22
-			end)
-			if not active() then Nav.stopHover(); return true end
-			if not mob.Parent or mh.Health <= 0 then return true end
-			mhrp = mob:FindFirstChild("HumanoidRootPart"); if not mhrp then return true end; tp = mhrp.Position + off
-		end
-		RT.hoverPos, RT.lookTarget, RT.aimLockPos, RT.isHover = tp, mhrp.Position, mhrp.Position, true
-		Combat.buso()
+		local fin = S.smartMastery and S.masteryFinisher or ((S.autoMasteryFruit and "الفاكهة (سكلات)") or (S.autoMasterySword and "السيف (ضرب + سكلات)") or "السلاح الناري")
 		local pct = mh.MaxHealth > 0 and (mh.Health / mh.MaxHealth * 100) or 100
 		if pct > S.masteryHealthPct then
 			RT.masteryFinishing = false
-			Combat.equipMelee()
-			if S.safeMode then Combat.click() else Combat.hitEnemies(mhrp.Position, 95, nil, S.masteryHealthPct) end
+			Combat.attackMob(mob, nil, function() return not active() end, "بوكسات")
 		else
 			RT.masteryFinishing = true
-			local fin = S.masteryFinisher
-			if not S.smartMastery then
-				fin = (S.autoMasteryFruit and "الفاكهة (سكلات)") or (S.autoMasterySword and "السيف (ضرب + سكلات)") or "السلاح الناري"
-			end
 			if fin:find("الفاكهة", 1, true) then
-				Combat.equipFruit()
-				if os.clock() - Combat.lastSkill > math.max(0.2, S.skillDelay) then
-					Combat.lastSkill = os.clock()
-					if S.masteryZ then Combat.skill("Z", mhrp.Position) end
-					if S.masteryX then Combat.skill("X", mhrp.Position) end
-					if S.masteryC then Combat.skill("C", mhrp.Position) end
-					if S.masteryV then Combat.skill("V", mhrp.Position) end
-					if S.masteryF then Combat.skill("F", mhrp.Position) end
-				end
-				Combat.fruitClick(mhrp.Position)
+				Combat.attackMob(mob, nil, function() return not active() end, "فاكهة")
 			elseif fin:find("السيف", 1, true) then
-				Combat.equipCat({"sword"})
-				if S.safeMode or not Combat.hitEnemies(mhrp.Position, 95, nil) then Combat.click() end
-				if fin:find("سكلات", 1, true) and os.clock() - Combat.lastSkill > math.max(0.25, S.skillDelay) then
-					Combat.lastSkill = os.clock()
-					if S.masteryZ then Combat.skill("Z", mhrp.Position) end
-					if S.masteryX then Combat.skill("X", mhrp.Position) end
+				Combat.attackMob(mob, nil, function() return not active() end, "سيوف")
+				if fin:find("سكلات", 1, true) and os.clock() - (RT.lastSkillAt or 0) > math.max(0.25, S.skillDelay) then
+					RT.lastSkillAt = os.clock(); if S.masteryZ then Combat.skill("Z", mhrp.Position) end; if S.masteryX then Combat.skill("X", mhrp.Position) end
 				end
 			else
-				Combat.equipCat({"gun"}); Combat.aim(mhrp.Position); Combat.click()
-				if os.clock() - Combat.lastSkill > math.max(0.25, S.skillDelay) then
-					Combat.lastSkill = os.clock()
-					if S.masteryZ then Combat.skill("Z", mhrp.Position) end
-					if S.masteryX then Combat.skill("X", mhrp.Position) end
-				end
+				Combat.attackMob(mob, nil, function() return not active() end, "جن")
 			end
 		end
 		return true
@@ -4195,9 +3697,9 @@ local TASKS = {
 
 	{name = "التلفيل الذكي", fn = function()
 		if not S.autoLevel then return false end
-		local r = Util.root(); if not r then Nav.stopHover(); return false end
+		local r = Util.root(); if not r then Nav.stopHover(); Combat.clearActive(); return false end
 		local q = Quest.forLevel(Util.lvl()); if not q then return false end
-		if Quest.ensure(q, function() return S.autoLevel end) then return true end
+		if Quest.ensure(q, function() return S.autoLevel end) then Combat.clearActive(); return true end
 		local qA = Util.vec(q.mobPos or q.npcPos)
 		local mob = Quest.lockedWaveMob(q.mob, qA)
 		if mob then
@@ -4205,19 +3707,31 @@ local TASKS = {
 			if hrp and h and h.Health > 0 then
 				RT.lastMobPos = hrp.Position
 				if S.bringMobs then Combat.bring(hrp.Position, q.mob, S.bringRadius) end
-				Combat.attackMob(mob, nil, function() return not S.autoLevel end)
+				Combat.attackMob(mob, nil, function() return not S.autoLevel end, S.farmWeaponMode)
 				return true
 			end
 		end
+		Combat.clearActive()
 		local sp = Quest.spawns(q.mob, qA, 3000)
 		local wa = (#sp > 0 and sp[(RT.spawnPatrolIdx % #sp) + 1]) or RT.lastKilledPos or RT.lastMobPos or qA
 		if #sp > 0 then RT.spawnPatrolIdx = (RT.spawnPatrolIdx % #sp) + 1 end
 		if wa then
-			local wh = wa + Vector3.new(0, math.max(12, S.farmHeight), 0)
+			local off = Combat.offset(S.farmWeaponMode, false)
+			local wh = wa + off
 			if (r.Position - wh).Magnitude > 22 then RT.isHover = false; Nav.goTo(wh, S.tweenSpeed, function() return not S.autoLevel or #Quest.aliveMobs(q.mob, wa, 4500) > 0 end) end
-			if S.autoLevel then RT.hoverPos, RT.lookTarget, RT.isHover = wh, wa, true; Combat.equipForMode(S.farmWeaponMode); Combat.buso() end
+			if S.autoLevel then RT.hoverPos, RT.lookTarget, RT.isHover = wh, wa, true; Combat.equipMode(S.farmWeaponMode); Combat.buso() end
 		end
 		return true
+	end},
+
+	{name = "PvP", fn = function()
+		if S.attackPlayer and S.tpPlayer ~= "" then
+			local p = Svc.Players:FindFirstChild(S.tpPlayer)
+			local hrp = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			local h = p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+			if hrp and h and h.Health > 0 then Nav.goTo(hrp.Position + Vector3.new(0, 7, 0), 340); Combat.equipMode(S.farmWeaponMode); Combat.buso(); Combat.aim(hrp.Position); Combat.fireSafeTap(hrp.Position); return true end
+		end
+		return false
 	end},
 
 	{name = "جمع الموارد", fn = function()
@@ -4234,20 +3748,14 @@ local TASKS = {
 			if b then Nav.goTo(b.Position + Vector3.new(0, 3, 0), S.tweenSpeed); Nav.touch(b, true); Nav.prompt(b:FindFirstChildWhichIsA("ProximityPrompt", true)); return true
 			elseif S.berryHop and os.clock() - lastBH > S.hopDelay then lastBH = os.clock(); Nav.serverHop(true); return true end
 		end
-		if S.dinoBones or S.dragonEggs or S.autoAzureEmber or S.autoCollectGear or S.autoChefIngredients or S.autoCollectRelics then
+		if S.dinoBones or S.dragonEggs or S.autoCollectRelics or S.autoChefIngredients then
 			local keys = {}
 			if S.dinoBones then keys[#keys+1]="dino bone"; keys[#keys+1]="stony" end
 			if S.dragonEggs then keys[#keys+1]="dragon egg"; keys[#keys+1]="ember" end
-			if S.autoAzureEmber then keys[#keys+1]="azure ember" end
-			if S.autoCollectGear then keys[#keys+1]="gear" end
 			if S.autoCollectRelics then keys[#keys+1]="relic"; keys[#keys+1]="fruit shard" end
 			if S.autoChefIngredients then keys[#keys+1]="mystery meat"; keys[#keys+1]="chili"; keys[#keys+1]="coconut"; keys[#keys+1]="honey" end
 			local p = Nav.findByName(keys, 7000, Svc.WS)
 			if p then Nav.goTo(p.Position + Vector3.new(0, 4, 0), S.tweenSpeed); Nav.touch(p, true); Nav.prompt(p:FindFirstChildWhichIsA("ProximityPrompt", true)); return true end
-		end
-		if S.autoOpenChestNPC then
-			local n = Nav.findNPC("Fishman"); if n then Nav.prompt(n:FindFirstChildWhichIsA("ProximityPrompt", true)) end
-			local c = World.nearestChest(3000); if c then Nav.goTo(c.Position + Vector3.new(0, 2, 0), S.tweenSpeed); Nav.touch(c, true); RT.visitedChests[c] = os.clock() + 12; return true end
 		end
 		return false
 	end},
@@ -4255,7 +3763,7 @@ local TASKS = {
 
 task.spawn(function()
 	while not RT.stopped do
-		task.wait(0.02)
+		task.wait(0.025)
 		if Util.alive() then
 			local ran = false
 			for _, e in ipairs(TASKS) do
@@ -4263,138 +3771,29 @@ task.spawn(function()
 				if not ok then warn("BFLegend [" .. e.name .. "]:", did)
 				elseif did then RT.currentTask = e.name; ran = true; break end
 			end
-			if not ran then RT.currentTask = "خامل"; if RT.isHover then Nav.stopHover() end end
+			if not ran then RT.currentTask = "خامل"; Combat.clearActive(); if RT.isHover then Nav.stopHover() end end
 		else
-			RT.currentTask = "بانتظار الشخصية"; Nav.stopHover()
+			RT.currentTask = "بانتظار الشخصية"; Combat.clearActive(); Nav.stopHover()
 		end
 	end
 end)
 
--- ===================== 15) الحلقات المساندة =====================
-task.spawn(function() -- الضرب الخارق المستمر والهالة (يحترم سلاح الفارم وسلاح البوس والماستري)
+-- ONE single fast-attack helper (NEVER equips/switches tools!)
+task.spawn(function()
 	while not RT.stopped do
-		task.wait(math.max(0.01, S.fastDelay or 0.015))
-		if not S.safeMode and Util.alive() then
-			if S.killAura then
-				pcall(function()
-					local r = Util.root(); if not r then return end
-					if (RT.currentTask == "الماستري" and RT.masteryFinishing) or RT.modeFinishing then return end
-					local mode = (RT.currentTask == "البوسات") and S.bossWeaponMode or S.farmWeaponMode
-					if mode == "جن" then return end
-					if mode == "فاكهة كلك" then
-						Combat.buso()
-						Combat.fruitClick(RT.aimLockPos or (r.Position + r.CFrame.LookVector * 14))
-						return
-					end
-					local floor = (RT.currentTask == "الماستري" or mode == "فاكهة") and S.masteryHealthPct or nil
-					Combat.equipForMode(mode == "فاكهة" and "بوكسات" or mode)
-					Combat.buso()
-					local c = r.Position + (S.auraPrediction and (r.CFrame.LookVector * (S.auraRadius * 0.35)) or Vector3.zero)
-					if not Combat.hitEnemies(c, S.auraRadius, nil, floor) then
-						if os.clock() - (RT.lastVUClick or 0) >= 0.25 then RT.lastVUClick = os.clock(); Combat.click() end
-					end
-				end)
-			elseif S.fastAttack then
-				pcall(function()
-					local r = Util.root(); if not r then return end
-					if RT.currentTask == "الماستري" then
-						if not RT.masteryFinishing then
-							if Combat.equipMelee() then Combat.buso(); Combat.hitEnemies(r.Position, 95, nil, S.masteryHealthPct) end
-						elseif S.masteryFinisher:find("السيف", 1, true) or S.autoMasterySword then
-							if Combat.equipCat({"sword"}) then Combat.buso(); Combat.hitEnemies(r.Position, 95, nil) end
-						end
-					elseif RT.currentTask ~= "خامل" or Combat.nearestEnemy(r.Position, 75) then
-						if RT.currentTask == "الأحداث 2026" and RT.lockedGift and not RT.lockedGift:FindFirstChildOfClass("Humanoid") and not Combat.nearestEnemy(r.Position, 75) then
-							return
-						end
-						local mode = (RT.currentTask == "البوسات") and S.bossWeaponMode or S.farmWeaponMode
-						if mode == "فاكهة" then
-							if not RT.modeFinishing then
-								if Combat.equipMelee() then Combat.buso(); Combat.hitEnemies(r.Position, 95, nil, S.masteryHealthPct) end
-							end
-						elseif mode == "فاكهة كلك" then
-							Combat.buso()
-							Combat.fruitClick(RT.aimLockPos or (r.Position + r.CFrame.LookVector * 14))
-						elseif mode == "جن" then
-							if Combat.equipCat({"gun"}) then
-								Combat.buso()
-								if RT.aimLockPos then Combat.aim(RT.aimLockPos) end
-								if os.clock() - (RT.lastVUClick or 0) >= math.max(0.14, S.fastDelay) then
-									RT.lastVUClick = os.clock()
-									Combat.click()
-								end
-							end
-						elseif mode == "سيوف" then
-							if Combat.equipCat({"sword"}) then
-								Combat.buso()
-								if not Combat.hitEnemies(r.Position, 95) and RT.currentTask ~= "خامل" then
-									if os.clock() - (RT.lastVUClick or 0) >= 0.25 then RT.lastVUClick = os.clock(); Combat.click() end
-								end
-							end
-						else
-							Combat.equipForMode("بوكسات"); Combat.buso()
-							if not Combat.hitEnemies(r.Position, 95) and RT.currentTask ~= "خامل" then
-								if os.clock() - (RT.lastVUClick or 0) >= 0.25 then RT.lastVUClick = os.clock(); Combat.click() end
-							end
-						end
-					end
-				end)
-			end
-		end
+		task.wait(math.max(0.015, S.fastDelay or 0.015))
+		pcall(Combat.stepAttack)
 	end
 end)
 
-task.spawn(function() -- إحضار مستقل
+-- Support services loop (store fruit, stats, ken, race, boats, fishing)
+task.spawn(function()
+	local tick, lastKen, lastHop = 0, 0, os.clock()
 	while not RT.stopped do
-		task.wait(0.2)
-		if S.bringMobs and not S.safeMode and not S.autoLevel and not (S.smartMastery or S.autoMasteryFruit or S.autoMasterySword or S.autoMasteryGun) and Util.alive() then
-			pcall(function() local r = Util.root(); if r then Combat.bring(r.Position + r.CFrame.LookVector * 8, nil, S.bringRadius) end end)
-		end
-	end
-end)
-
-task.spawn(function() -- السكلات التلقائية
-	while not RT.stopped do
-		task.wait(math.max(0.1, S.skillDelay))
-		if S.autoSkills and Util.alive() then
-			pcall(function()
-				Combat.equipBest(); local a = RT.lookTarget
-				if S.skillZ then Combat.skill("Z", a) end; if S.skillX then Combat.skill("X", a) end
-				if S.skillC then Combat.skill("C", a) end; if S.skillV then Combat.skill("V", a) end
-				if S.skillF then Combat.skill("F", a) end
-			end)
-		end
-	end
-end)
-
-task.spawn(function() -- الريموتات الدورية والتخزين والغارات
-	local tick, lastKen, lastChip, lastHop = 0, 0, 0, 0
-	while not RT.stopped do
-		task.wait(0.5); tick = tick + 1
+		task.wait(0.45); tick = tick + 1
 		if Util.alive() then
-			if S.autoStoreFruit then
-				pcall(function()
-					for _, box in ipairs({Util.char(), Util.bag()}) do
-						if box then for _, t in ipairs(box:GetChildren()) do if t:IsA("Tool") and t.Name:lower():find("fruit", 1, true) then World.storeFruit(t) end end end
-					end
-				end)
-			end
-			if S.autoStatOn and S.autoStat ~= "" then pcall(function() Net.comm("AddPoint", S.autoStat, S.autoStatAmount) end) end
-			if S.autoBuyChip and os.clock() - lastChip > 1.5 then lastChip = os.clock(); pcall(function() Net.comm("RaidsNpc", "Select", S.raidChip) end) end
-			if S.autoStartRaid then
-				pcall(function()
-					if Util.getTool("Special Microchip") then
-						local map = Svc.WS:FindFirstChild("Map")
-						local sum = map and map:FindFirstChild("RaidSummon2", true)
-						if not sum and (SEA == 2 or SEA == 3) and not RT.isMoving and RT.currentTask == "خامل" then
-							local lpPos = SEA == 2 and Vector3.new(-6438, 250, -4501) or Vector3.new(-5017, 314, -2823)
-							local r = Util.root(); if r and (r.Position - lpPos).Magnitude > 120 then Nav.goTo(lpPos, S.tweenSpeed) end
-						end
-						if sum then Util.equipTool("Special Microchip"); Nav.clicks(sum); Nav.prompt(sum:FindFirstChildWhichIsA("ProximityPrompt", true)) end
-						Net.comm("RaidsNpc", "Start")
-					end
-				end)
-			end
+			if S.autoStoreFruit then pcall(function() for _, box in ipairs({Util.bag(), Util.char()}) do if box then for _, t in ipairs(box:GetChildren()) do if t:IsA("Tool") and t.Name:lower():find("fruit", 1, true) then World.storeFruit(t) end end end end end) end
+			if S.autoStats then pcall(function() Net.comm("AddPoint", S.statName, S.statAmount) end) end
 			if tick % 3 == 0 then
 				pcall(function()
 					if S.autoKen and os.clock() - lastKen > 4 then
@@ -4410,33 +3809,20 @@ task.spawn(function() -- الريموتات الدورية والتخزين وا
 					if S.autoWinterGacha then local n = Nav.findNPC("Winter") or Nav.findNPC("Zioles"); if n then Nav.prompt(n:FindFirstChildWhichIsA("ProximityPrompt", true)) end; Net.comm("Cousin", "Buy") end
 					if S.raidGetFruit and S.autoRaid then Net.comm("Raid", "GetFruit") end
 					if S.autoStartLaw then Net.comm("BlackbeardReward", "Microchip", "2") end
-					if S.autoLaw then local m = Svc.WS:FindFirstChild("Map"); local b = m and m:FindFirstChild("RaidSummon", true); if b then Nav.clicks(b) end end
-					if S.autoAcceptPlayerQuest and not Quest.visible() then Net.comm("PlayerHunter") end
 					if S.bossAcceptQuest and not Quest.visible() then Net.comm("StartQuest", "BossQuest", 1) end
 					if S.autoIndra then Net.comm("Rip_indra", "Spawn") end
 					if S.autoSummonTyrant then Net.comm("Tyrant of the Skies", "Spawn") end
-					if S.autoObsV2 then Net.comm("KenTalk", "Start") end
-					if S.autoDracoTrial then Net.comm("DracoTrial", "Start") end
-					if S.autoVolcanoCraft then Net.comm("VolcanoCraft") end
-					if S.autoVolcanicMagnet then Net.comm("VolcanoCraft", "VolcanicMagnet") end
-					if S.autoSeaCraft and S.seaCraft ~= "" then Net.comm("SeaEventCraft", S.seaCraft) end
-					if S.autoCompleteFishQuest and not Quest.visible() then Net.comm("Fishing", "StartQuest") end
+					if S.autoBuyChip then Net.comm("RaidsNpc", "Select", S.raidChip) end
+					if S.autoStartRaid then Net.comm("RaidsNpc", "Start") end
+					if S.autoAwaken then Net.comm("Awakener", "Awaken") end
 				end)
 			end
-			if tick % 8 == 0 then
-				pcall(function()
-					if S.autoSpawn then Net.comm("SetSpawnPoint") end
-					if S.autoSpinHaki then Net.comm("ColorsDealer", "1") end
-					if S.autoRaceV2 and SEA == 2 then Net.comm("Alchemist", "1"); Net.comm("Alchemist", "2"); Net.comm("Alchemist", "3") end
-					if S.autoHop and os.clock() - lastHop > S.hopDelay then lastHop = os.clock(); Nav.serverHop(false) end
-				end)
-			end
+			if tick % 8 == 0 then pcall(function() if S.autoHop and os.clock() - lastHop > S.hopDelay then lastHop = os.clock(); Nav.serverHop(false) end end) end
 		end
 	end
 end)
 
-task.spawn(function() -- القارب والصيد والحركة الأساسية
-	local lastF = 0
+task.spawn(function() -- Movement, Boat & Fishing
 	while not RT.stopped do
 		task.wait(0.3)
 		if Util.alive() then
@@ -4446,28 +3832,19 @@ task.spawn(function() -- القارب والصيد والحركة الأساسي
 					if S.walkSpeed ~= 16 and not boat then h.WalkSpeed = S.walkSpeed end
 					if S.jumpPower ~= 50 then h.UseJumpPower = true; h.JumpPower = S.jumpPower end
 				end
-				if S.pressF and not boat and os.clock() - lastF > 1.2 then
-					lastF = os.clock()
-					if Nav.findByName({"boat","pirate","brigade","miracle","sleigh"}, 300, Svc.WS:FindFirstChild("Boats") or Svc.WS) then Combat.pressKey(Enum.KeyCode.F) end
-				end
 				if boat then
 					if h and h.SeatPart and h.SeatPart:IsA("VehicleSeat") then h.SeatPart.MaxSpeed = S.shipSpeed end
 					if S.shipNoclip then for _, p in ipairs(boat:GetDescendants()) do if p:IsA("BasePart") then p.CanCollide = false end end end
 					if S.autoPressW and not Svc.UIS:GetFocusedTextBox() then if not RT.holdingW then RT.holdingW = true; Svc.VIM:SendKeyEvent(true, Enum.KeyCode.W, false, game) end
 					elseif RT.holdingW then RT.holdingW = false; Svc.VIM:SendKeyEvent(false, Enum.KeyCode.W, false, game) end
 					if S.autoSail then
-						local sf, went = Util.seaBeasts(), false
-						if sf then for _, m in ipairs(sf:GetChildren()) do local bp = m:FindFirstChildWhichIsA("BasePart", true); if bp then local br = boat:FindFirstChild("HumanoidRootPart") or boat:FindFirstChildWhichIsA("BasePart", true); if br then br.CFrame = CFrame.new(bp.Position + Vector3.new(0, 30, 0)) end; went = true; break end end end
-						if not went and S.seaZone ~= "" then
-							local z, br = tonumber(S.seaZone:match("%d+")) or 1, boat:FindFirstChild("HumanoidRootPart") or boat:FindFirstChildWhichIsA("BasePart", true)
-							if br and br.Position.Z > (-18000 - z * 3500) then br.CFrame = br.CFrame + Vector3.new(0, 0, -math.min(80, S.shipSpeed * 0.25)) end
-						end
+						local z, br = tonumber(S.seaZone:match("%d+")) or 1, boat:FindFirstChild("HumanoidRootPart") or boat:FindFirstChildWhichIsA("BasePart", true)
+						if br and br.Position.Z > (-18000 - z * 3500) then br.CFrame = br.CFrame + Vector3.new(0, 0, -math.min(80, S.shipSpeed * 0.25)) end
 					end
 				else
 					if RT.holdingW then RT.holdingW = false; Svc.VIM:SendKeyEvent(false, Enum.KeyCode.W, false, game) end
 					if S.autoBuyBoat then Net.comm("BuyBoat", "Miracle") end
 				end
-				if S.autoBuyRod and not Util.getTool(S.fishRod) then Net.comm("Fishing", "BuyRod", S.fishRod) end
 				if S.autoFishing then Util.equipTool(S.fishRod); Net.comm("Fishing", "Cast", S.fishBait) end
 				if S.autoCatch then Net.comm("Fishing", "Catch") end
 				if S.autoSellFish then Net.comm("Fishing", "Sell") end
@@ -4476,20 +3853,15 @@ task.spawn(function() -- القارب والصيد والحركة الأساسي
 	end
 end)
 
--- القفز اللانهائي / Anti-AFK بديل / المشي على الماء / الطيران الحر
 Util.connect(Svc.UIS.JumpRequest, function()
 	if S.infJump then local h = Util.hum(); if h then pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end) end end
 end)
-
 task.spawn(function()
 	while not RT.stopped do
 		task.wait(50)
-		if S.antiAfk and not RT.afkDisabled then
-			pcall(function() Svc.VU:CaptureController(); Svc.VU:ClickButton1(Vector2.new(100, 100)) end)
-		end
+		if S.antiAfk and not RT.afkDisabled then pcall(function() Svc.VU:CaptureController(); Svc.VU:ClickButton1(Vector2.new(100, 100)) end) end
 	end
 end)
-
 task.spawn(function()
 	while not RT.stopped do
 		task.wait(0.1)
@@ -4497,15 +3869,13 @@ task.spawn(function()
 			local r = Util.root()
 			if r then
 				if not RT.waterPart or not RT.waterPart.Parent then
-					local wp = Instance.new("Part"); wp.Name = "BFLWaterWalk"; wp.Size = Vector3.new(24, 1, 24); wp.Anchored = true; wp.Transparency = 1; wp.CanCollide = true; wp.Parent = Svc.WS
-					RT.waterPart = wp
+					local wp = Instance.new("Part"); wp.Name = "BFLWaterWalk"; wp.Size = Vector3.new(24, 1, 24); wp.Anchored = true; wp.Transparency = 1; wp.CanCollide = true; wp.Parent = Svc.WS; RT.waterPart = wp
 				end
 				RT.waterPart.CFrame = (r.Position.Y <= 5) and CFrame.new(r.Position.X, -0.5, r.Position.Z) or CFrame.new(0, -500, 0)
 			end
 		elseif RT.waterPart then pcall(function() RT.waterPart:Destroy() end); RT.waterPart = nil end
 	end
 end)
-
 Util.connect(Svc.Run.RenderStepped, function()
 	if S.fly and Util.alive() then
 		local r = Util.root(); if not r then return end
@@ -4519,32 +3889,28 @@ Util.connect(Svc.Run.RenderStepped, function()
 		if RT.flyBV and RT.flyBG then
 			local cam, h = Svc.WS.CurrentCamera, Util.hum()
 			local dir = h and (h.MoveDirection * S.flySpeed) or Vector3.zero
-			if cam and h and h.MoveDirection.Magnitude > 0.1 then
-				dir = dir + Vector3.new(0, cam.CFrame.LookVector.Y * h.MoveDirection.Magnitude * S.flySpeed, 0)
-			end
+			if cam and h and h.MoveDirection.Magnitude > 0.1 then dir = dir + Vector3.new(0, cam.CFrame.LookVector.Y * h.MoveDirection.Magnitude * S.flySpeed, 0) end
 			if not Svc.UIS:GetFocusedTextBox() then
 				if Svc.UIS:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, S.flySpeed, 0) end
 				if Svc.UIS:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.new(0, S.flySpeed, 0) end
 			end
-			RT.flyBV.Velocity = dir
-			if cam then RT.flyBG.CFrame = cam.CFrame end
+			RT.flyBV.Velocity = dir; if cam then RT.flyBG.CFrame = cam.CFrame end
 		end
 	elseif RT.flyBV or RT.flyBG then Nav.stopFly() end
 end)
 
--- ===================== 16) الإسب (حماية 25 Highlight) =====================
+-- ===================== 14) Lightweight Cached ESP =====================
 do
-	local tracked, lc, lg, lb, ls = {}, 0, 0, 0, 0
-	local cc, gc, bc, sc = {}, {}, {}, {}
+	local tracked, lc, lg, cc, gc = {}, 0, 0, {}, {}
 	local function drop(k) local it = tracked[k]; if it then pcall(function() if it.bb then it.bb:Destroy() end; if it.hl then it.hl:Destroy() end end); tracked[k] = nil end end
 	local function hlCount() local n = 0; for _, it in pairs(tracked) do if it.hl and it.hl.Parent then n = n + 1 end end; return n end
 	local function ensure(part, text, col, noHL)
 		local it = tracked[part]
 		if not it then
-			local bb = Instance.new("BillboardGui"); bb.Name = "BFL_ESP"; bb.Size = UDim2.fromOffset(180, 30); bb.StudsOffset = Vector3.new(0, 3.5, 0); bb.AlwaysOnTop = true; bb.Adornee = part; bb.Parent = part
-			local l = Instance.new("TextLabel"); l.Size = UDim2.new(1, 0, 1, 0); l.BackgroundTransparency = 1; l.Text = text; l.Font = Enum.Font.GothamBold; l.TextSize = 13; l.TextColor3 = col; l.TextStrokeTransparency = 0.25; l.Parent = bb
+			local bb = Instance.new("BillboardGui"); bb.Name = "BFL_ESP"; bb.Size = UDim2.fromOffset(180, 28); bb.StudsOffset = Vector3.new(0, 3.5, 0); bb.AlwaysOnTop = true; bb.Adornee = part; bb.Parent = part
+			local l = Instance.new("TextLabel"); l.Size = UDim2.new(1, 0, 1, 0); l.BackgroundTransparency = 1; l.Text = text; l.Font = Enum.Font.GothamBlack; l.TextSize = 12; l.TextColor3 = col; l.TextStrokeTransparency = 0.2; l.Parent = bb
 			local hl = nil
-			if not noHL and hlCount() < 25 then pcall(function() hl = Instance.new("Highlight"); hl.Name = "BFL_ESPHL"; hl.Adornee = (part.Parent and (part.Parent:IsA("Model") or part.Parent:IsA("Tool")) and part.Parent ~= Svc.WS and part.Parent.Name ~= "Map") and part.Parent or part; hl.FillColor = col; hl.OutlineColor = col; hl.FillTransparency = 0.65; hl.OutlineTransparency = 0.1; hl.Parent = part end) end
+			if not noHL and hlCount() < 25 then pcall(function() hl = Instance.new("Highlight"); hl.Name = "BFL_ESPHL"; hl.Adornee = (part.Parent and part.Parent:IsA("Model") and part.Parent ~= Svc.WS and part.Parent.Name ~= "Map") and part.Parent or part; hl.FillColor = col; hl.OutlineColor = col; hl.FillTransparency = 0.65; hl.Parent = part end) end
 			it = {bb = bb, l = l, hl = hl}; tracked[part] = it
 		end
 		it.l.Text = text
@@ -4554,78 +3920,59 @@ do
 		local rp, md, used = r.Position, S.espRange, {}
 		local function mark(inst, pos, txt, col, noHL) local d = (pos - rp).Magnitude; if d <= md then used[inst] = true; ensure(inst, txt .. " [" .. math.floor(d) .. "]", col, noHL) end end
 		if S.espFruits then for _, v in ipairs(Svc.WS:GetChildren()) do if (v:IsA("Tool") or v:IsA("Model")) and v.Name:lower():find("fruit", 1, true) then local h = v:FindFirstChild("Handle") or v:FindFirstChildWhichIsA("BasePart", true); if h then mark(h, h.Position, "🍇 " .. v.Name, Color3.fromRGB(255, 95, 220), false) end end end end
-		if S.espPlayers then for _, p in ipairs(Svc.Players:GetPlayers()) do if p ~= lp and p.Character then local hrp, ph = p.Character:FindFirstChild("HumanoidRootPart"), p.Character:FindFirstChildOfClass("Humanoid"); if hrp and ph and ph.Health > 0 then mark(hrp, hrp.Position, p.Name .. " (" .. math.floor(ph.Health) .. ")", Color3.fromRGB(90, 200, 255), false) end end end end
-		if S.espEnemies or S.espBoss then local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do local hrp, mh = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChildOfClass("Humanoid"); if hrp and mh and mh.Health > 0 then local ib = Combat.isBoss(m); if (ib and S.espBoss) or (not ib and S.espEnemies) then mark(hrp, hrp.Position, m.Name .. " (" .. (mh.MaxHealth > 0 and math.floor(mh.Health / mh.MaxHealth * 100) or 100) .. "%)", ib and Color3.fromRGB(255, 85, 85) or Color3.fromRGB(255, 185, 65), not ib) end end end end end
-		if S.espChest then
-			if os.clock() - lc > 4 then lc, cc = os.clock(), {}; for _, f in ipairs({Svc.WS:FindFirstChild("ChestModels"), Svc.WS:FindFirstChild("Map")}) do if f then for _, d in ipairs(f:GetDescendants()) do if d:IsA("BasePart") and d.Transparency < 1 and (f.Name == "ChestModels" or d.Name:lower():find("chest", 1, true)) then cc[#cc + 1] = d end end end end end
-			for _, d in ipairs(cc) do if d.Parent and d.Transparency < 1 then mark(d, d.Position, "صندوق", Color3.fromRGB(255, 215, 80), true) end end
-		end
+		if S.espPlayers then for _, p in ipairs(Svc.Players:GetPlayers()) do if p ~= lp and p.Character then local hrp, ph = p.Character:FindFirstChild("HumanoidRootPart"), p.Character:FindFirstChildOfClass("Humanoid"); if hrp and ph and ph.Health > 0 then mark(hrp, hrp.Position, p.Name, Color3.fromRGB(56, 189, 248), false) end end end end
+		if S.espEnemies or S.espBoss then local ef = Util.enemies(); if ef then for _, m in ipairs(ef:GetChildren()) do local hrp, mh = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChildOfClass("Humanoid"); if hrp and mh and mh.Health > 0 then local ib = Combat.isBoss(m); if (ib and S.espBoss) or (not ib and S.espEnemies) then mark(hrp, hrp.Position, m.Name, ib and Color3.fromRGB(255, 85, 85) or Color3.fromRGB(255, 195, 65), not ib) end end end end end
 		if S.espGifts then
-			World.startGiftScanIfNeeded(false)
+			World.startGiftScan(false)
 			if os.clock() - lg > 1.5 then
 				lg, gc = os.clock(), {}
 				local fg, fc = World.scanFastGiftSources()
 				local seenE = {}
-				for _, it in ipairs(fg) do if it.part and not seenE[it.part] then seenE[it.part] = true; gc[#gc + 1] = {p = it.part, t = "🎁 هدية شغّالة"} end end
-				for _, it in ipairs(RT.giftCandidates) do if it.part and not seenE[it.part] then seenE[it.part] = true; gc[#gc + 1] = {p = it.part, t = "🎁 هدية شغّالة"} end end
+				for _, it in ipairs(fg) do if it.part and not seenE[it.part] then seenE[it.part] = true; gc[#gc + 1] = {p = it.part, t = "🎁 هدية"} end end
+				for _, it in ipairs(RT.giftCandidates) do if it.part and not seenE[it.part] then seenE[it.part] = true; gc[#gc + 1] = {p = it.part, t = "🎁 هدية"} end end
 				for _, it in ipairs(fc) do if it.part and not seenE[it.part] then seenE[it.part] = true; gc[#gc + 1] = {p = it.part, t = "🍬 كاندي"} end end
 			end
-			for _, it in ipairs(gc) do if it.p and it.p.Parent and it.p.Transparency < 0.95 then mark(it.p, it.p.Position, it.t, Color3.fromRGB(255, 90, 120), true) end end
+			for _, it in ipairs(gc) do if it.p and it.p.Parent then mark(it.p, it.p.Position, it.t, Color3.fromRGB(59, 130, 246), false) end end
 		end
-		if S.espNpcs then local nf = Svc.WS:FindFirstChild("NPCs"); if nf then for _, m in ipairs(nf:GetChildren()) do local p = m:FindFirstChild("HumanoidRootPart"); if p then mark(p, p.Position, m.Name, Color3.fromRGB(120, 255, 140), true) end end end end
-		if S.espFlowers then for _, v in ipairs(Svc.WS:GetChildren()) do if v:IsA("BasePart") and (v.Name == "Flower1" or v.Name == "Flower2") then mark(v, v.Position, v.Name == "Flower1" and "زهرة زرقاء" or "زهرة حمراء", Color3.fromRGB(100, 170, 255), false) end end end
-		if S.espBerries then
-			if os.clock() - lb > 5 then lb, bc = os.clock(), {}; local mp = Svc.WS:FindFirstChild("Map"); if mp then for _, d in ipairs(mp:GetDescendants()) do if d:IsA("BasePart") and d.Name:lower():find("berry", 1, true) then bc[#bc + 1] = d end end end end
-			for _, d in ipairs(bc) do if d.Parent then mark(d, d.Position, "توت", Color3.fromRGB(200, 110, 255), true) end end
+		if S.espChest then
+			if os.clock() - lc > 4 then lc, cc = os.clock(), {}; local cm = Svc.WS:FindFirstChild("ChestModels"); if cm then for _, d in ipairs(cm:GetDescendants()) do if d:IsA("BasePart") and d.Transparency < 1 then cc[#cc + 1] = d end end end end
+			for _, d in ipairs(cc) do if d.Parent and d.Transparency < 1 then mark(d, d.Position, "صندوق", Color3.fromRGB(255, 215, 80), true) end end
 		end
-		if S.espIsland then local mp = Svc.WS:FindFirstChild("Map"); if mp then for _, ch in ipairs(mp:GetChildren()) do if ch:IsA("Model") or ch:IsA("BasePart") then local p = ch:IsA("BasePart") and ch or ch:FindFirstChildWhichIsA("BasePart", true); if p then mark(p, p.Position, ch.Name, Color3.fromRGB(150, 220, 255), true) end end end end end
-		if S.espSword then for _, v in ipairs(Svc.WS:GetChildren()) do if v:IsA("Tool") or v:IsA("Model") then for _, n in ipairs(DB.LegSwords) do if v.Name:lower():find(n:lower(), 1, true) then local h = v:FindFirstChild("Handle") or v:FindFirstChildWhichIsA("BasePart", true); if h then mark(h, h.Position, v.Name, Color3.fromRGB(180, 120, 255), false) end; break end end end end end
-		if S.espMirage then local mp = Svc.WS:FindFirstChild("Map"); local mr = mp and mp:FindFirstChild("MysticIsland"); if mr then local p = mr:IsA("BasePart") and mr or mr:FindFirstChildWhichIsA("BasePart", true); if p then mark(p, p.Position, "Mirage", Color3.fromRGB(255, 120, 255), true) end end end
-		if S.espGear then for _, v in ipairs(Svc.WS:GetChildren()) do if v:IsA("BasePart") and v.Name:lower():find("gear", 1, true) then mark(v, v.Position, "Gear", Color3.fromRGB(90, 255, 200), false) end end end
+		if S.espNpcs then local nf = Svc.WS:FindFirstChild("NPCs"); if nf then for _, m in ipairs(nf:GetChildren()) do local p = m:FindFirstChild("HumanoidRootPart"); if p then mark(p, p.Position, m.Name, Color3.fromRGB(100, 240, 150), true) end end end end
+		if S.espIsland then local mp = Svc.WS:FindFirstChild("Map"); if mp then for _, ch in ipairs(mp:GetChildren()) do local p = ch:IsA("BasePart") and ch or ch:FindFirstChildWhichIsA("BasePart", true); if p then mark(p, p.Position, ch.Name, Color3.fromRGB(120, 210, 255), true) end end end end
 		if S.espSea then local sf = Util.seaBeasts(); if sf then for _, m in ipairs(sf:GetChildren()) do local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); if p then mark(p, p.Position, m.Name, Color3.fromRGB(80, 180, 255), false) end end end end
-		if S.espDealer then local nf = Svc.WS:FindFirstChild("NPCs"); if nf then for _, m in ipairs(nf:GetChildren()) do if m:IsA("Model") and (m.Name:lower():find("dealer", 1, true) or m.Name:lower():find("advanced", 1, true)) then local p = m:FindFirstChild("HumanoidRootPart"); if p then mark(p, p.Position, m.Name, Color3.fromRGB(255, 200, 100), true) end end end end end
-		if S.espSeaLairs then
-			local mp = Svc.WS:FindFirstChild("Map"); if mp then for _, ch in ipairs(mp:GetChildren()) do local nl = ch.Name:lower(); if nl:find("lair", 1, true) or nl:find("sea dungeon", 1, true) then local p = ch:IsA("BasePart") and ch or ch:FindFirstChildWhichIsA("BasePart", true); if p then mark(p, p.Position, "🌊 " .. ch.Name, Color3.fromRGB(0, 235, 255), false) end end end end
-			for _, v in ipairs(Svc.WS:GetChildren()) do local nl = v.Name:lower(); if nl:find("relic", 1, true) or nl:find("fruit shard", 1, true) then local p = v:IsA("BasePart") and v or v:FindFirstChildWhichIsA("BasePart", true); if p then mark(p, p.Position, "✨ " .. v.Name, Color3.fromRGB(255, 230, 90), false) end end end
-		end
-		if S.espSecrets then
-			if os.clock() - ls > 5 then ls, sc = os.clock(), {}; local nf = Svc.WS:FindFirstChild("NPCs"); if nf then for _, m in ipairs(nf:GetChildren()) do local nl = m.Name:lower(); if nl:find("rumor", 1, true) or nl:find("secret", 1, true) or nl:find("chef", 1, true) or nl:find("santa", 1, true) or nl:find("tree elf", 1, true) then local p = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart", true); if p then sc[#sc + 1] = {p = p, n = "🔍 " .. m.Name} end end end end end
-			for _, it in ipairs(sc) do if it.p and it.p.Parent then mark(it.p, it.p.Position, it.n, Color3.fromRGB(160, 255, 190), true) end end
-		end
 		local rm = {}; for k in pairs(tracked) do if not used[k] then rm[#rm + 1] = k end end
 		for _, k in ipairs(rm) do drop(k) end
 	end
 	task.spawn(function()
 		while not RT.stopped do
-			task.wait(0.65)
-			local any = S.espPlayers or S.espEnemies or S.espBoss or S.espFruits or S.espChest or S.espGifts or S.espSeaLairs or S.espSecrets or S.espNpcs or S.espFlowers or S.espBerries or S.espIsland or S.espSword or S.espMirage or S.espGear or S.espSea or S.espDealer
+			task.wait(0.7)
+			local any = S.espPlayers or S.espEnemies or S.espBoss or S.espFruits or S.espChest or S.espGifts or S.espNpcs or S.espIsland or S.espSea
 			if any and Util.alive() then pcall(tickESP)
 			elseif not any and next(tracked) ~= nil then local ks = {}; for k in pairs(tracked) do ks[#ks + 1] = k end; for _, k in ipairs(ks) do drop(k) end end
 		end
 	end)
 end
 
--- ===================== 17) تحديث الحالة الحية وحفظ الإعدادات =====================
+-- ===================== 15) Live Status & Config Persistence =====================
 task.spawn(function()
-	local lastW, lastWorld, flags = 0, 0, {mir = false, kit = false, xmas = false, lair = false}
+	local lastW, lastWorld, flags = 0, 0, {mir = false, kit = false, xmas = false}
 	while not RT.stopped do
 		task.wait(0.6)
 		pcall(function()
 			local lv, exp, beli, frag = Util.lvl(), "?", 0, 0
 			pcall(function() exp = tostring(lp.Data.Exp.Value); beli = lp.Data.Money.Value; frag = lp.Data.Fragments and lp.Data.Fragments.Value or 0 end)
-			UIx.status.Text = string.format("🎯 Lv.%d/3000 | 💰 %s | 🔮 %s | ✨ %s", lv, tostring(beli), tostring(frag), exp)
-			UIx.world.Text = string.format("🌊 البحر %d | 👥 %d | ⚙️ %s%s", SEA, #Svc.Players:GetPlayers(), RT.currentTask, (S.autoGiftBoxes and RT.giftStatusText ~= "") and (" • " .. RT.giftStatusText) or "")
-			if RT.whiteLbl then RT.whiteLbl.Text = string.format("AFK • %s • Lv.%d | Beli: %s | %s", ENV.executorKind, lv, tostring(beli), RT.currentTask) end
+			UIx.status.Text = string.format("Lv.%d/3000  |  $%s  |  f%s  |  EXP %s", lv, tostring(beli), tostring(frag), exp)
+			UIx.world.Text = string.format("البحر %d  |  لاعبون: %d  |  %s%s", SEA, #Svc.Players:GetPlayers(), RT.currentTask, (S.autoGiftBoxes and RT.giftStatusText ~= "") and (" • " .. RT.giftStatusText) or "")
+			if RT.whiteLbl then RT.whiteLbl.Text = string.format("AFK • Lv.%d | $%s | %s", lv, tostring(beli), RT.currentTask) end
 			local f = World.nearestFruit()
 			if os.clock() - lastWorld > 4 then
 				lastWorld = os.clock(); local mp = Svc.WS:FindFirstChild("Map")
 				flags.mir = mp and mp:FindFirstChild("MysticIsland") ~= nil or false
 				flags.kit = mp and mp:FindFirstChild("KitsuneIsland") ~= nil or false
 				flags.xmas = mp and (mp:FindFirstChild("North Pole") ~= nil or mp:FindFirstChild("Christmas Island") ~= nil) or false
-				flags.lair = false
-				if mp then for _, ch in ipairs(mp:GetChildren()) do local nl = ch.Name:lower(); if nl:find("lair", 1, true) or nl:find("sea dungeon", 1, true) then flags.lair = true; break end end end
 			end
-			UIx.events.Text = string.format("🍇 %s | Mirage: %s | Kitsune: %s | Xmas: %s | Lair: %s", f and f.Name or "لا", flags.mir and "✅" or "❌", flags.kit and "✅" or "❌", flags.xmas and "✅" or "❌", flags.lair and "✅" or "❌")
+			UIx.events.Text = string.format("فاكهة: %s  |  Mirage: %s  |  Kitsune: %s  |  Xmas: %s", f and f.Name or "لا", flags.mir and "نعم" or "لا", flags.kit and "نعم" or "لا", flags.xmas and "نعم" or "لا")
 			local qv, qt = Quest.detect()
 			if qv and qt ~= "" then UIx.questLbl.Text = "المهمة النشطة: " .. qt
 			else local q = Quest.forLevel(lv); UIx.questLbl.Text = q and ("المهمة التالية: " .. q.mob .. " (Lv." .. q.min .. ")") or "—" end
@@ -4641,7 +3988,6 @@ task.spawn(function()
 	end
 end)
 
--- تحميل الإعدادات المحفوظة وتفعيل الحفظ الدوري
 do
 	local d = Util.loadConfig()
 	if d and d.autoSaveCfg ~= false then
@@ -4659,12 +4005,9 @@ task.spawn(function()
 	while not RT.stopped do
 		task.wait(4)
 		if S.autoSaveCfg and ENV.writefile then
-			pcall(function()
-				local enc = Svc.HTTP:JSONEncode(S)
-				if enc ~= last then last = enc; Util.saveConfig() end
-			end)
+			pcall(function() local enc = Svc.HTTP:JSONEncode(S); if enc ~= last then last = enc; Util.saveConfig() end end)
 		end
 	end
 end)
 
-Util.toast("BF Legend Ultra 13.0", string.format("تم التشغيل ✅ (%s • %d/15 قدرة)", ENV.executorKind, ENV.capCount))
+Util.toast("BF Legend Ultra 14.0", string.format("X Blue Ready (%s • %d/15 قدرة)", ENV.executorKind, ENV.capCount))
