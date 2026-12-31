@@ -161,7 +161,9 @@ local S = {
 	-- Leveling & Combat
 	autoLevel = false,
 	farmMode = "فوق الوحش",
-	farmHeight = 13,
+	closeClick = true,
+	clickDistance = 4,
+	farmHeight = 5,
 	bringMobs = true,
 	bringRadius = 280,
 	verifiedBring = true,
@@ -236,6 +238,7 @@ local S = {
 	autoChristmas = false,
 	autoGiftBoxes = false,
 	giftIslandPatrol = true,
+	patrolAllIslands = true,
 	autoKrampus = false,
 	autoPresentDrop = false,
 	autoSantaDelivery = false,
@@ -369,6 +372,8 @@ local RT = {
 	skillCycleIdx = 0,
 	lastFruitM1At = 0,
 	lastFruitActAt = 0,
+	lastToolActAt = 0,
+	lastMeleeM1At = 0,
 	lastTapAt = 0,
 	fruitCombo = 0,
 	fruitUseHead = true,
@@ -421,9 +426,12 @@ local RT = {
 	lockedGiftPos = nil,
 	lockedGiftSince = 0,
 	lockedGiftGraceUntil = 0,
+	lockedGiftBroken = false,
 	giftPatrolIdx = 0,
 	giftPatrolArrivedAt = 0,
 	giftPatrolMaxWait = 0,
+	visitedPatrolIslands = {},
+	lastPatrolKey = "",
 	-- Navigation & UI state
 	portalFailCount = 0,
 	portalCooldownUntil = 0,
@@ -2106,21 +2114,26 @@ end
 
 function Combat.getM1Remote(tool)
 	if not tool then return nil end
+	local function isM1Name(nl)
+		if nl:find("eat", 1, true) or nl:find("skill", 1, true) or nl:find("equip", 1, true)
+			or nl:find("transform", 1, true) or nl:find("reload", 1, true) then
+			return false
+		end
+		return nl == "leftclickremote" or nl:find("leftclick", 1, true) or nl == "clickremote"
+			or nl == "m1remote" or nl == "m1"
+	end
 	local function findIn(root)
 		if not root then return nil end
 		local lcr = root:FindFirstChild("LeftClickRemote")
 		if lcr and (lcr:IsA("RemoteEvent") or lcr:IsA("RemoteFunction")) then return lcr end
 		for _, ch in ipairs(root:GetDescendants()) do
-			if ch:IsA("RemoteEvent") or ch:IsA("RemoteFunction") then
-				local nl = ch.Name:lower()
-				if nl == "leftclickremote" or nl:find("leftclick", 1, true) or nl == "clickremote" then
-					return ch
-				end
+			if (ch:IsA("RemoteEvent") or ch:IsA("RemoteFunction")) and isM1Name(ch.Name:lower()) then
+				return ch
 			end
 		end
 		return nil
 	end
-	return findIn(tool) or (Combat.isFruit(tool) and findIn(Util.char()) or nil)
+	return findIn(tool) or findIn(Util.char())
 end
 
 function Combat.isSword(tool)
@@ -2218,22 +2231,22 @@ end
 
 function Combat.activateTool(tool)
 	if not tool or Combat.isPhysicalFruitItem(tool) then return end
+	local now = os.clock()
+	if now - (RT.lastToolActAt or 0) < 0.08 then return end
+	RT.lastToolActAt = now
 	RT.internalActivate = true
 	pcall(function() tool:Activate() end)
-	RT.internalActivate = false
-	if ENV.firesignal then
-		local now = os.clock()
-		if now - (RT.lastFruitActAt or 0) >= 0.09 then
-			RT.lastFruitActAt = now
-			pcall(function()
-				if tool.Activated then
-					RT.internalActivate = true
-					ENV.firesignal(tool.Activated)
-					RT.internalActivate = false
-				end
-			end)
-		end
+	if ENV.firesignal and tool.Activated then
+		pcall(ENV.firesignal, tool.Activated)
 	end
+	RT.internalActivate = false
+	task.delay(0.03, function()
+		if tool and tool.Parent and not RT.stopped then
+			RT.internalActivate = true
+			pcall(function() tool:Deactivate() end)
+			RT.internalActivate = false
+		end
+	end)
 end
 
 function Combat.fireM1Remote(rem, dir, combo)
@@ -2247,8 +2260,34 @@ function Combat.fireM1Remote(rem, dir, combo)
 	return false
 end
 
+local function isGuiChainVisible(g)
+	local cur = g
+	while cur and cur ~= game do
+		if cur:IsA("ScreenGui") then
+			if not cur.Enabled then return false end
+			return true
+		elseif cur:IsA("GuiObject") then
+			if not cur.Visible then return false end
+		end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function isRealHudButton(g, vp)
+	if not g or not g:IsA("GuiButton") or not g.Visible then return false end
+	local as = g.AbsoluteSize
+	if as.X <= 2 or as.Y <= 2 then return false end
+	if as.X >= vp.X * 0.48 and as.Y >= vp.Y * 0.48 then return false end
+	if not isGuiChainVisible(g) then return false end
+	local visBg = (g.BackgroundTransparency or 1) < 0.98
+	local visImg = g:IsA("ImageButton") and g.Image ~= "" and (g.ImageTransparency or 0) < 0.98
+	local visTxt = g:IsA("TextButton") and g.Text ~= "" and (g.TextTransparency or 0) < 0.98
+	return visBg or visImg or visTxt
+end
+
 local function isScreenPointGuiBlocked(vx, vy, vp, insetY)
-	if vx < vp.X * 0.24 or vx > vp.X * 0.80 or vy < vp.Y * 0.14 or vy > vp.Y * 0.72 then return true end
+	if vx < vp.X * 0.25 or vx > vp.X * 0.94 or vy < vp.Y * 0.16 or vy > vp.Y * 0.64 then return true end
 	local sy = vy + insetY
 	for _, uiObj in ipairs({RT.uiMain, RT.uiFab}) do
 		if uiObj and uiObj.Parent and uiObj.Visible then
@@ -2262,7 +2301,9 @@ local function isScreenPointGuiBlocked(vx, vy, vp, insetY)
 	if pg then
 		local ok, objs = pcall(pg.GetGuiObjectsAtPosition, pg, vx, vy)
 		if ok and type(objs) == "table" then
-			for _, g in ipairs(objs) do if g:IsA("GuiButton") and g.Visible then return true end end
+			for _, g in ipairs(objs) do
+				if isRealHudButton(g, vp) then return true end
+			end
 		end
 	end
 	return false
@@ -2270,29 +2311,35 @@ end
 
 function Combat.fireSafeTap(targetPos, allowScreenTap)
 	if S.safeMode or (Svc.UIS and Svc.UIS:GetFocusedTextBox()) then return end
-	local now = os.clock()
-	if now - (RT.lastTapAt or 0) < 0.16 then return end
-	RT.lastTapAt = now
 	local c = Util.char()
 	local curTool = c and c:FindFirstChildOfClass("Tool")
 	if curTool then Combat.activateTool(curTool) end
 	if allowScreenTap == false then return end
+	local now = os.clock()
+	if now - (RT.lastTapAt or 0) < 0.09 then return end
+	RT.lastTapAt = now
 	task.spawn(function()
 		pcall(function()
 			local cam = Svc.WS and Svc.WS.CurrentCamera
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 			local insetY = Svc.GS and Svc.GS:GetGuiInset().Y or 0
-			local tx, ty = vp.X * 0.5, vp.Y * 0.40
+			local tx, ty = vp.X * 0.56, vp.Y * 0.34
 			if cam and targetPos then
 				local sp, onScr = cam:WorldToViewportPoint(targetPos)
 				if onScr then
-					tx = math.clamp(sp.X, vp.X * 0.25, vp.X * 0.78)
-					ty = math.clamp(sp.Y, vp.Y * 0.16, vp.Y * 0.68)
+					tx = math.clamp(sp.X, vp.X * 0.27, vp.X * 0.86)
+					ty = math.clamp(sp.Y, vp.Y * 0.18, vp.Y * 0.60)
 				end
 			end
 			if isScreenPointGuiBlocked(tx, ty, vp, insetY) then
 				local found = false
-				for _, pt in ipairs({{vp.X * 0.50, vp.Y * 0.36}, {vp.X * 0.70, vp.Y * 0.26}, {vp.X * 0.32, vp.Y * 0.26}, {vp.X * 0.75, vp.Y * 0.52}}) do
+				for _, pt in ipairs({
+					{vp.X * 0.60, vp.Y * 0.28},
+					{vp.X * 0.50, vp.Y * 0.34},
+					{vp.X * 0.74, vp.Y * 0.24},
+					{vp.X * 0.89, vp.Y * 0.32},
+					{vp.X * 0.34, vp.Y * 0.24},
+				}) do
 					if not isScreenPointGuiBlocked(pt[1], pt[2], vp, insetY) then
 						tx, ty, found = pt[1], pt[2], true; break
 					end
@@ -2301,9 +2348,10 @@ function Combat.fireSafeTap(targetPos, allowScreenTap)
 			end
 			local sy = ty + insetY
 			if Util.isMobile() then
-				if Svc.VIM then Svc.VIM:SendTouchEvent(97, 0, tx, sy); task.wait(0.02); Svc.VIM:SendTouchEvent(97, 2, tx, sy) end
+				Util.hideMobileCursor()
+				if Svc.VIM then Svc.VIM:SendTouchEvent(7, 0, tx, sy); task.wait(0.022); Svc.VIM:SendTouchEvent(7, 2, tx, sy) end
 			elseif Svc.VIM then
-				Svc.VIM:SendMouseButtonEvent(tx, sy, 0, true, game, 1); task.wait(0.02); Svc.VIM:SendMouseButtonEvent(tx, sy, 0, false, game, 1)
+				Svc.VIM:SendMouseButtonEvent(tx, sy, 0, true, game, 1); task.wait(0.022); Svc.VIM:SendMouseButtonEvent(tx, sy, 0, false, game, 1)
 			end
 		end)
 	end)
@@ -2366,7 +2414,8 @@ function Combat.tapBtn(btn)
 					local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
 					local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5 + inset.Y
 					if Util.isMobile() then
-						Svc.VIM:SendTouchEvent(98, 0, cx, cy); task.wait(0.025); Svc.VIM:SendTouchEvent(98, 2, cx, cy)
+						Util.hideMobileCursor()
+						Svc.VIM:SendTouchEvent(8, 0, cx, cy); task.wait(0.025); Svc.VIM:SendTouchEvent(8, 2, cx, cy)
 					else
 						Svc.VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1); task.wait(0.025); Svc.VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
 					end
@@ -2488,15 +2537,50 @@ function Combat.hitSea(center, rad)
 end
 
 function Combat.offset(mode, isGift)
-	if isGift then return Vector3.new(0, 3.0, 2.0) end
-	local h = S.farmHeight or 13
-	if mode == "فاكهة كلك" or (mode == "فاكهة" and RT.modeFinishing) then
-		return Vector3.new(0, math.clamp(h, 8, 15), 4)
+	if isGift then return Vector3.new(0, 1.3, 2.9) end
+	if S.closeClick ~= false then
+		local cd = math.clamp(S.clickDistance or 4, 2, 12)
+		if mode == "جن" then
+			return Vector3.new(0, math.clamp(cd * 0.65, 2.0, 6.5), math.clamp(cd + 1.5, 4.5, 10.5))
+		end
+		if S.farmMode == "تحت الوحش" then return Vector3.new(0, -math.clamp(cd, 2.6, 7.0), 1.8) end
+		if S.farmMode == "خلف الوحش" then return Vector3.new(0, 1.5, math.clamp(cd, 2.4, 7.5)) end
+		return Vector3.new(0, math.clamp(cd * 0.45, 1.2, 4.0), math.clamp(cd * 0.84, 2.2, 6.0))
 	end
-	if mode == "جن" then return Vector3.new(0, math.clamp(h, 8, 16), 8) end
-	if S.farmMode == "تحت الوحش" then return Vector3.new(0, -h, 0) end
-	if S.farmMode == "خلف الوحش" then return Vector3.new(0, 4, h) end
-	return Vector3.new(0, h, 0)
+	local h = math.clamp(S.farmHeight or 5, 2, 24)
+	if mode == "فاكهة كلك" or (mode == "فاكهة" and RT.modeFinishing) then
+		return Vector3.new(0, math.clamp(h, 2.0, 10.0), 3.4)
+	end
+	if mode == "جن" then return Vector3.new(0, math.clamp(h, 3.5, 12.0), 6.5) end
+	if S.farmMode == "تحت الوحش" then return Vector3.new(0, -h, 1.8) end
+	if S.farmMode == "خلف الوحش" then return Vector3.new(0, 2.0, h) end
+	return Vector3.new(0, h, 3.2)
+end
+
+function Combat.driveWeaponM1(tool, aimPos, targetMob, floorPct)
+	local r = Util.root()
+	if not r then return false end
+	if floorPct and targetMob and targetMob.Parent then
+		local mh = targetMob:FindFirstChildOfClass("Humanoid")
+		if mh and mh.MaxHealth > 0 and (mh.Health / mh.MaxHealth * 100) <= floorPct then
+			return false
+		end
+	end
+	local targetP = aimPos or RT.aimLockPos or (r.Position + r.CFrame.LookVector * 8)
+	Combat.aim(targetP)
+	local now = os.clock()
+	if tool and not Combat.isPhysicalFruitItem(tool) then
+		local lcr = Combat.getM1Remote(tool)
+		if lcr and now - (RT.lastMeleeM1At or 0) >= math.max(0.075, S.fastDelay or 0.03) then
+			RT.lastMeleeM1At = now
+			RT.fruitCombo = (RT.fruitCombo % 4) + 1
+			local d = targetP - r.Position
+			Combat.fireM1Remote(lcr, (d.Magnitude > 0.05) and d.Unit or r.CFrame.LookVector, RT.fruitCombo)
+		end
+		Combat.activateTool(tool)
+	end
+	Combat.fireSafeTap(targetP, true)
+	return true
 end
 
 function Combat.fireFruitM1(aimPos, targetMob, giftInst, giftPart, allowEquip)
@@ -2553,10 +2637,7 @@ function Combat.fireFruitM1(aimPos, targetMob, giftInst, giftPart, allowEquip)
 		end
 	end
 	Combat.activateTool(tool)
-
-	if RT.fruitNeedsTap or (not lcr and not hitOk) or (giftInst ~= nil) then
-		Combat.fireSafeTap(targetP, true)
-	end
+	Combat.fireSafeTap(targetP, true)
 	return true
 end
 
@@ -2680,18 +2761,8 @@ function Combat.stepAttack()
 		if RT.masteryFinishing or RT.modeFinishing then return end
 		local center = r.Position + (S.auraPrediction and (r.CFrame.LookVector * (S.auraRadius * 0.35)) or Vector3.zero)
 		Combat.buso()
-		local hitOk = select(1, Combat.hitEnemies(center, S.auraRadius, nil, RT.activeFloorPct))
-		if not hitOk or RT.meleeNeedsActivate then
-			if curTool then
-				local lcr = Combat.getM1Remote(curTool)
-				if lcr and aimP and (aimP - r.Position).Magnitude > 0.05 then
-					RT.fruitCombo = (RT.fruitCombo % 4) + 1
-					Combat.fireM1Remote(lcr, (aimP - r.Position).Unit, RT.fruitCombo)
-				end
-				Combat.activateTool(curTool)
-			end
-			if not hitOk and aimP then Combat.fireSafeTap(aimP, true) end
-		end
+		Combat.hitEnemies(center, S.auraRadius, nil, RT.activeFloorPct)
+		Combat.driveWeaponM1(curTool, aimP or (r.Position + r.CFrame.LookVector * 6), targetM, RT.activeFloorPct)
 		return
 	end
 
@@ -2709,8 +2780,7 @@ function Combat.stepAttack()
 				RT.lastHitAt = os.clock()
 				Combat.sendRawHit(RT.activeGiftPart, {{RT.activeTarget, RT.activeGiftPart}})
 			end
-			if curTool then Combat.activateTool(curTool) end
-			Combat.fireSafeTap(RT.activeAimPos, true)
+			Combat.driveWeaponM1(curTool, RT.activeAimPos, nil, nil)
 		end
 		return
 	end
@@ -2723,23 +2793,15 @@ function Combat.stepAttack()
 		Combat.buso()
 		if RT.modeFinishing then
 			Combat.fireFruitM1(RT.activeAimPos, RT.activeTarget, nil, nil, false)
-		elseif not select(1, Combat.hitEnemies(RT.activeAimPos or r.Position, 75, RT.activeNameFilter, S.masteryHealthPct or 22)) then
-			Combat.fireSafeTap(RT.activeAimPos, true)
+		else
+			local fl = S.masteryHealthPct or 22
+			Combat.hitEnemies(RT.activeAimPos or r.Position, 75, RT.activeNameFilter, fl)
+			Combat.driveWeaponM1(curTool, RT.activeAimPos, RT.activeTarget, fl)
 		end
 	else
 		Combat.buso()
-		local hitOk = select(1, Combat.hitEnemies(RT.activeAimPos or r.Position, 75, RT.activeNameFilter, RT.activeFloorPct))
-		if not hitOk or RT.meleeNeedsActivate then
-			if curTool then
-				local lcr = Combat.getM1Remote(curTool)
-				if lcr and RT.activeAimPos and (RT.activeAimPos - r.Position).Magnitude > 0.05 then
-					RT.fruitCombo = (RT.fruitCombo % 4) + 1
-					Combat.fireM1Remote(lcr, (RT.activeAimPos - r.Position).Unit, RT.fruitCombo)
-				end
-				Combat.activateTool(curTool)
-			end
-			if not hitOk then Combat.fireSafeTap(RT.activeAimPos, true) end
-		end
+		Combat.hitEnemies(RT.activeAimPos or r.Position, 75, RT.activeNameFilter, RT.activeFloorPct)
+		Combat.driveWeaponM1(curTool, RT.activeAimPos, RT.activeTarget, RT.activeFloorPct)
 	end
 end
 
@@ -2818,7 +2880,7 @@ function Combat.bring(targetPos, filter, radius)
 			local hrp, h = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChildOfClass("Humanoid")
 			if hrp and h and h.Health > 0 then
 				local d = (hrp.Position - targetPos).Magnitude
-				if d <= rad and d > 2.5 then
+				if d <= rad and d > 1.4 then
 					local owned = true
 					if S.verifiedBring and ENV.isnetworkowner and pDist > 120 then
 						local okO, resO = pcall(ENV.isnetworkowner, hrp)
@@ -2851,16 +2913,16 @@ function Combat.attackMob(mob, customY, stopCheck, modeOverride, castSkills)
 	local r = Util.root()
 	if not hrp or not h or h.Health <= 0 or not r then return end
 	local mode = modeOverride or S.farmWeaponMode or "بوكسات"
-	local off = customY and Vector3.new(0, customY, 0) or Combat.offset(mode, false)
+	local off = customY and Vector3.new(0, customY, 3.0) or Combat.offset(mode, false)
 	local tPos = hrp.Position + off
-	if (r.Position - tPos).Magnitude > 28 then
+	if (r.Position - tPos).Magnitude > 11 then
 		RT.isHover = false
 		Nav.goTo(tPos, S.tweenSpeed, function()
 			if stopCheck and stopCheck() then return true end
 			local ch, chrp = mob:FindFirstChildOfClass("Humanoid"), mob:FindFirstChild("HumanoidRootPart")
 			if not mob.Parent or not ch or ch.Health <= 0 or not chrp then return true end
 			local nr = Util.root()
-			return nr and (nr.Position - (chrp.Position + off)).Magnitude <= 22
+			return nr and (nr.Position - (chrp.Position + off)).Magnitude <= 6.5
 		end)
 		if stopCheck and stopCheck() then Nav.stopHover(); Combat.clearActive(); return end
 		if not mob.Parent or h.Health <= 0 then return end
@@ -2872,14 +2934,17 @@ function Combat.attackMob(mob, customY, stopCheck, modeOverride, castSkills)
 	if not S.hitAllMobs then nf = mob.Name end
 
 	RT.modeFinishing = (mode == "فاكهة" and pct <= (S.masteryHealthPct or 22))
-	off = customY and Vector3.new(0, customY, 0) or Combat.offset(mode, false)
+	off = customY and Vector3.new(0, customY, 3.0) or Combat.offset(mode, false)
 	RT.hoverPos, RT.lookTarget, RT.aimLockPos, RT.isHover = cHrp.Position + off, cHrp.Position, cHrp.Position, true
 
 	if mode == "فاكهة" then
 		if not RT.modeFinishing then
-			Combat.setActive("فاكهة", mob, cHrp.Position, nf, false, nil, S.masteryHealthPct or 22)
-			Combat.equipMode("بوكسات"); Combat.buso()
-			Combat.hitEnemies(cHrp.Position, 75, nf, S.masteryHealthPct or 22)
+			local fl = S.masteryHealthPct or 22
+			Combat.setActive("فاكهة", mob, cHrp.Position, nf, false, nil, fl)
+			local eqTool = select(1, Combat.equipMode("بوكسات"))
+			Combat.buso()
+			Combat.hitEnemies(cHrp.Position, 75, nf, fl)
+			Combat.driveWeaponM1(eqTool, cHrp.Position, mob, fl)
 		else
 			Combat.setActive("فاكهة", mob, cHrp.Position, nf, false, nil, nil)
 			local _, settled = Combat.equipMode("فاكهة")
@@ -2906,14 +2971,11 @@ function Combat.attackMob(mob, customY, stopCheck, modeOverride, castSkills)
 		local floorPct = RT.activeFloorPct
 		if RT.masteryFinishing then floorPct = nil end
 		Combat.setActive(mode, mob, cHrp.Position, nf, false, nil, floorPct)
-		local _, settled = Combat.equipMode(mode)
+		local eqTool, settled = Combat.equipMode(mode)
 		Combat.buso()
 		if settled and castSkills then Combat.castNextSkill(cHrp.Position, {"Z", "X"}) end
-		if not select(1, Combat.hitEnemies(cHrp.Position, 75, nf, floorPct)) then
-			local curTool = Util.char() and Util.char():FindFirstChildOfClass("Tool")
-			if curTool then Combat.activateTool(curTool) end
-			Combat.fireSafeTap(cHrp.Position, true)
-		end
+		Combat.hitEnemies(cHrp.Position, 75, nf, floorPct)
+		Combat.driveWeaponM1(eqTool, cHrp.Position, mob, floorPct)
 	end
 end
 
@@ -2924,13 +2986,13 @@ function Combat.attackGiftTarget(giftInst, giftPart, stopCheck)
 	if mode == "فاكهة" then mode = "فاكهة كلك" end
 	local off = Combat.offset(mode, true)
 	local tPos = giftPart.Position + off
-	if (r.Position - tPos).Magnitude > 12 then
+	if (r.Position - tPos).Magnitude > 9 then
 		RT.isHover = false
 		Nav.goTo(tPos, S.tweenSpeed, function()
 			if stopCheck and stopCheck() then return true end
 			if not giftInst.Parent or not giftPart.Parent then return true end
 			local nr = Util.root()
-			return nr and (nr.Position - tPos).Magnitude <= 9
+			return nr and (nr.Position - tPos).Magnitude <= 5.5
 		end)
 		if stopCheck and stopCheck() then Nav.stopHover(); Combat.clearActive(); return false end
 		if not giftInst.Parent or not giftPart.Parent then return false end
@@ -2945,12 +3007,12 @@ function Combat.attackGiftTarget(giftInst, giftPart, stopCheck)
 		local _, settled = Combat.equipMode("جن")
 		if settled then Combat.fireGunM1(giftPart.Position) end
 	else
-		Combat.equipMode(mode)
+		local eqTool = select(1, Combat.equipMode(mode))
 		if not S.safeMode and os.clock() - (RT.lastHitAt or 0) >= math.max(0.025, S.fastDelay or 0.03) then
 			RT.lastHitAt = os.clock()
 			Combat.sendRawHit(giftPart, {{giftInst, giftPart}})
 		end
-		Combat.fireSafeTap(giftPart.Position, true)
+		Combat.driveWeaponM1(eqTool, giftPart.Position, nil, nil)
 	end
 	if giftInst:FindFirstChildWhichIsA("TouchTransmitter", true) then Nav.touch(giftPart, true) end
 	local pr = giftInst:FindFirstChildWhichIsA("ProximityPrompt", true); if pr and pr.Enabled then Nav.prompt(pr) end
@@ -3324,8 +3386,8 @@ local function isGiftName(name)
 		or nl:find("locations", 1, true) then return false end
 	return nl:find("gift", 1, true) or nl:find("present", 1, true) or nl:find("xmas", 1, true)
 		or nl:find("christmas", 1, true) or nl:find("holiday", 1, true) or nl:find("wrapped", 1, true)
-		or nl:find("candybox", 1, true) or nl:find("candy box", 1, true) or nl:find("ornament", 1, true)
-		or nl:find("stocking", 1, true) or nl:find("rewardbox", 1, true) or nl:find("reward box", 1, true)
+		or nl:find("candybox", 1, true) or nl:find("candy box", 1, true)
+		or nl:find("rewardbox", 1, true) or nl:find("reward box", 1, true)
 		or nl:find("santabox", 1, true) or nl:find("elfbox", 1, true)
 end
 
@@ -3335,9 +3397,12 @@ local function isGenericBoxName(name)
 		or nl:find("textbox", 1, true) or nl:find("checkbox", 1, true) or nl:find("wall", 1, true)
 		or nl:find("floor", 1, true) or nl:find("roof", 1, true) or nl:find("door", 1, true)
 		or nl:find("shop", 1, true) or nl:find("quest", 1, true) or nl:find("ammo", 1, true)
-		or nl:find("sign", 1, true) or nl:find("decor", 1, true) or nl:find("tree", 1, true) then return false end
-	return nl == "box" or nl == "package" or nl == "drop" or nl:find("giftbox", 1, true)
-		or nl:find("lootbox", 1, true) or nl:find("mysterybox", 1, true) or nl:find("crate", 1, true)
+		or nl:find("sign", 1, true) or nl:find("decor", 1, true) or nl:find("tree", 1, true)
+		or nl:find("crate", 1, true) then return false end
+	return nl:find("giftbox", 1, true) or nl:find("lootbox", 1, true)
+		or nl:find("mysterybox", 1, true) or nl:find("presentbox", 1, true)
+		or nl:find("holidaybox", 1, true) or nl:find("xmasbox", 1, true)
+		or nl == "package" or nl == "drop"
 end
 
 local function isGiftSizeValid(inst, part)
@@ -3365,20 +3430,26 @@ local function isGiftContainer(inst)
 	return false
 end
 
-function World.hasActiveGiftSignal(inst)
+function World.hasActiveGiftSignal(inst, strictGeneric)
 	if not inst or not inst.Parent or isGiftInactiveState(inst) then return false, nil end
 	local visP = World.findVisiblePart(inst); if not visP then return false, nil end
 	local h = inst:FindFirstChildOfClass("Humanoid")
 	if h then return h.Health > 0, visP end
 	for _, d in ipairs(inst:GetDescendants()) do
-		if (d:IsA("ParticleEmitter") or d:IsA("Sparkles") or d:IsA("Fire") or d:IsA("Beam")
-			or d:IsA("Highlight") or d:IsA("Trail") or d:IsA("BillboardGui")) and d.Enabled then
+		if (d:IsA("ParticleEmitter") or d:IsA("Sparkles") or d:IsA("Highlight") or d:IsA("Beam")) and d.Enabled then
 			return true, visP
 		elseif d:IsA("SelectionBox") and d.Visible then return true, visP
-		elseif (d:IsA("PointLight") or d:IsA("SurfaceLight") or d:IsA("SpotLight")) and d.Enabled and d.Brightness > 0 then return true, visP
 		elseif d:IsA("ProximityPrompt") and d.Enabled and d.MaxActivationDistance > 0 then return true, visP
 		elseif d:IsA("ClickDetector") and d.MaxActivationDistance > 0 then return true, visP
-		elseif d:IsA("TouchTransmitter") then return true, visP end
+		elseif not strictGeneric then
+			if (d:IsA("Fire") or d:IsA("Trail") or d:IsA("BillboardGui")) and d.Enabled then
+				return true, visP
+			elseif (d:IsA("PointLight") or d:IsA("SurfaceLight") or d:IsA("SpotLight")) and d.Enabled and d.Brightness > 0 then
+				return true, visP
+			elseif d:IsA("TouchTransmitter") then
+				return true, visP
+			end
+		end
 	end
 	return false, nil
 end
@@ -3400,10 +3471,12 @@ local DIRECT_EVENT_ISLANDS = {"North Pole", "Christmas Island", "Winter Island",
 local function evalGift(ch, out, seen)
 	if not ch or not ch.Parent or seen[ch] then return false end
 	local nm = ch.Name
-	if not isGiftName(nm) and not isGenericBoxName(nm) then return false end
+	local explicitGift = isGiftName(nm)
+	local genericBox = (not explicitGift) and isGenericBoxName(nm)
+	if not explicitGift and not genericBox then return false end
 	if isGiftContainer(ch) then return false end
 	if ch:IsA("BasePart") and ch.Parent and ch.Parent:IsA("Model") and (isGiftName(ch.Parent.Name) or isGenericBoxName(ch.Parent.Name)) and not isGiftContainer(ch.Parent) then return false end
-	local active, visP = World.hasActiveGiftSignal(ch); if not active or not visP then return false end
+	local active, visP = World.hasActiveGiftSignal(ch, genericBox); if not active or not visP then return false end
 	if not ch:FindFirstChildOfClass("Humanoid") and not isGiftSizeValid(ch, visP) then return false end
 	seen[ch] = true; out[#out + 1] = {inst = ch, part = visP, isMob = (ch:FindFirstChildOfClass("Humanoid") ~= nil)}; return true
 end
@@ -3590,7 +3663,7 @@ function World.findActiveGift(maxDist)
 		if ch and ch.Parent and p and p.Parent then
 			local u = RT.visitedGifts[ch]
 			if not u or now >= u then
-				local act, vp = World.hasActiveGiftSignal(ch)
+				local act, vp = World.hasActiveGiftSignal(ch, not isGiftName(ch.Name))
 				if act and vp then
 					local d = (vp.Position - r.Position).Magnitude
 					if d < bestD then bestD, bestI, bestP, bestM = d, ch, vp, (ch:FindFirstChildOfClass("Humanoid") ~= nil) end
@@ -3622,9 +3695,159 @@ function World.findCandyDrop(maxDist)
 	return bestI, bestP
 end
 
+function World.scanLocalIslandQuick(refPos)
+	local g, c = World.scanFastGiftSources(true)
+	local sG, sC = {}, {}
+	for _, it in ipairs(g) do sG[it.inst] = true end
+	for _, it in ipairs(c) do sC[it.inst] = true end
+	for _, it in ipairs(RT.giftCandidates) do
+		if it.inst and it.inst.Parent and not sG[it.inst] then
+			local act, vp = World.hasActiveGiftSignal(it.inst, not isGiftName(it.inst.Name))
+			if act and vp then sG[it.inst] = true; g[#g + 1] = {inst = it.inst, part = vp, isMob = (it.inst:FindFirstChildOfClass("Humanoid") ~= nil)} end
+		end
+	end
+	for _, it in ipairs(RT.candyCandidates) do
+		if it.inst and it.inst.Parent and it.part and it.part.Parent and not sC[it.inst] then
+			sC[it.inst] = true; c[#c + 1] = it
+		end
+	end
+	local origin = refPos or (Util.root() and Util.root().Position)
+	local mp = Svc.WS:FindFirstChild("Map")
+	if mp and origin then
+		local nearIsl = {}
+		for _, ch in ipairs(mp:GetChildren()) do
+			local p = ch:IsA("BasePart") and ch or ch:FindFirstChildWhichIsA("BasePart", true)
+			if p then
+				local d = (p.Position - origin).Magnitude
+				if d <= 2200 then nearIsl[#nearIsl + 1] = {inst = ch, d = d} end
+			end
+		end
+		table.sort(nearIsl, function(a, b) return a.d < b.d end)
+		local scanned = 0
+		for idx = 1, math.min(2, #nearIsl) do
+			local q, head = {nearIsl[idx].inst}, 1
+			while head <= #q and scanned < 2400 do
+				local cur = q[head]; head = head + 1
+				for _, ch in ipairs(cur:GetChildren()) do
+					scanned = scanned + 1
+					if scanned > 2400 then break end
+					local nm = ch.Name; local nl = nm:lower()
+					if nl ~= "trees" and nl ~= "rocks" and nl ~= "grass" and nl ~= "roads" and nm ~= "BFL_ESP" then
+						if ch:IsA("Model") or ch:IsA("BasePart") then
+							if isGiftName(nm) or isGenericBoxName(nm) then evalGift(ch, g, sG)
+							elseif isCandyName(nm) then evalCandy(ch, c, sC) end
+						end
+						if ch:IsA("Folder") or ch:IsA("Model") then q[#q + 1] = ch end
+					end
+				end
+			end
+		end
+	end
+	RT.giftCandidates, RT.candyCandidates, RT.scanDoneAt = g, c, os.clock()
+	return g, c
+end
+
+function World.getAllSeaGiftIslands()
+	local stops = {}
+	local function addStop(name, pos)
+		if not name or name == "" or not pos then return end
+		local nl = name:lower()
+		if nl:find("minisky", 1, true) or nl:find("mini sky", 1, true) or nl:find("temple of time", 1, true)
+			or nl == "sea" or nl == "water" or nl == "ocean" or nl == "foam" or nl == "ice"
+			or nl:find("raid", 1, true) or nl:find("boat", 1, true) or nl:find("teleport", 1, true) then
+			return
+		end
+		if pos.Y > 9000 or pos.Y < -2600 then return end
+		if math.abs(pos.X) > 75000 or math.abs(pos.Z) > 75000 then return end
+		for _, ex in ipairs(stops) do
+			if (ex.pos - pos).Magnitude < 280 then return end
+		end
+		stops[#stops + 1] = {name = name, key = string.format("%s@%.0f_%.0f", name, pos.X, pos.Z), pos = pos}
+	end
+
+	for _, pt in ipairs(DB.GiftPatrol[SEA] or {}) do
+		local p = pt.pos or (pt.island and Nav.islandPos(pt.island))
+		if p then addStop(pt.name or pt.island, p) end
+	end
+	for name, coords in pairs(DB.Islands[SEA] or {}) do
+		local v = Util.vec(coords)
+		if v then addStop(name, v + Vector3.new(0, 16, 0)) end
+	end
+	for _, name in ipairs(DB.ExtraIslands[SEA] or {}) do
+		local p = Nav.islandPos(name)
+		if p then addStop(name, p) end
+	end
+	local wo = Svc.WS:FindFirstChild("_WorldOrigin")
+	local loc = wo and wo:FindFirstChild("Locations")
+	if loc then
+		for _, ch in ipairs(loc:GetChildren()) do
+			if ch:IsA("BasePart") and not ch.Name:match("^Island%s*%d+") and not ch.Name:lower():find("sea", 1, true) then
+				addStop(ch.Name, ch.Position + Vector3.new(0, 18, 0))
+			end
+		end
+	end
+	local mp = Svc.WS:FindFirstChild("Map")
+	if mp then
+		for _, ch in ipairs(mp:GetChildren()) do
+			if ch:IsA("Model") or ch:IsA("Folder") then
+				local p = Nav.islandPos(ch.Name)
+				if p then addStop(ch.Name, p) end
+			end
+		end
+	end
+	return stops
+end
+
+function World.nextGiftPatrolStop()
+	local stops = World.getAllSeaGiftIslands()
+	local total = #stops
+	if total == 0 then return nil, 0, 0 end
+	local r = Util.root()
+	local curPos = r and r.Position or Vector3.zero
+
+	for _, st in ipairs(stops) do
+		if (st.pos - curPos).Magnitude <= 250 then
+			RT.visitedPatrolIslands[st.key] = true
+		end
+	end
+
+	local best, bestD, visitedCnt = nil, math.huge, 0
+	for _, st in ipairs(stops) do
+		if RT.visitedPatrolIslands[st.key] then
+			visitedCnt = visitedCnt + 1
+		else
+			local d = (st.pos - curPos).Magnitude
+			if d < bestD then bestD, best = d, st end
+		end
+	end
+
+	if not best then
+		table.clear(RT.visitedPatrolIslands)
+		visitedCnt = 0
+		for _, st in ipairs(stops) do
+			if (st.pos - curPos).Magnitude <= 250 or (total > 1 and st.key == RT.lastPatrolKey) then
+				RT.visitedPatrolIslands[st.key] = true
+				visitedCnt = visitedCnt + 1
+			else
+				local d = (st.pos - curPos).Magnitude
+				if d < bestD then bestD, best = d, st end
+			end
+		end
+		if not best then best = stops[1] end
+	end
+
+	if best then
+		RT.visitedPatrolIslands[best.key] = true
+		RT.lastPatrolKey = best.key
+		visitedCnt = math.min(total, visitedCnt + 1)
+	end
+	return best, visitedCnt, total
+end
+
 function World.dumpGiftDiagnostics()
 	local r = Util.root()
-	local out = {string.format("SEA=%d PlaceId=%d Pos=%s", SEA, game.PlaceId, r and string.format("%.0f,%.0f,%.0f", r.Position.X, r.Position.Y, r.Position.Z) or "?")}
+	local stops = World.getAllSeaGiftIslands()
+	local out = {string.format("SEA=%d PlaceId=%d Islands=%d Pos=%s", SEA, game.PlaceId, #stops, r and string.format("%.0f,%.0f,%.0f", r.Position.X, r.Position.Y, r.Position.Z) or "?")}
 	local ef, mobHits = Util.enemies(), {}
 	if ef then for _, m in ipairs(ef:GetChildren()) do if m:IsA("Model") and (isGiftEventMobName(m.Name) or isGiftName(m.Name)) then mobHits[#mobHits + 1] = m.Name end end end
 	out[#out + 1] = "EventMobs(" .. #mobHits .. "): " .. table.concat(mobHits, ", ")
@@ -3712,7 +3935,7 @@ end
 function World.stopFarmState()
 	Nav.cancelMove(); Combat.clearActive()
 	RT.currentMob, RT.lastKilledPos = nil, nil
-	RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, nil, 0, 0
+	RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil, RT.lockedGiftBroken = nil, nil, nil, 0, 0, false
 	RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0
 	clearTable(RT.waveSet)
 	if not World.anyHoverActive() then Nav.stopHover() end
@@ -4121,9 +4344,17 @@ local function buildHomeTab()
 	UI.section(t, "أوامر سريعة")
 	UI.toggle(t, "التلفيل الذكي السريع (Auto Level)", S.autoLevel, function(v) S.autoLevel = v; if v then Quest.reset() else World.stopFarmState() end end, "autoLevel")
 	UI.toggle(t, "تجميع الوحوش (Bring Mobs)", S.bringMobs, function(v) S.bringMobs = v end, "bringMobs")
-	UI.toggle(t, "جمع الهدايا الشغّالة (الكاندي — بحر 1/2/3)", S.autoGiftBoxes, function(v)
+	UI.toggle(t, "جمع الكاندي والهدايا في كل الجزر (بدون مهمة)", S.autoGiftBoxes, function(v)
 		S.autoGiftBoxes = v
-		if v then RT.giftPatrolIdx, RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0, 0; World.startGiftScan(true) else World.stopFarmState() end
+		if v then
+			World.stopFarmState()
+			table.clear(RT.visitedPatrolIslands)
+			RT.giftPatrolIdx, RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0, 0
+			World.scanLocalIslandQuick()
+			World.startGiftScan(true)
+		else
+			World.stopFarmState()
+		end
 	end, "autoGiftBoxes")
 	UI.button(t, "استرداد جميع الأكواد", function()
 		local rd = Net.Remotes and Net.Remotes:FindFirstChild("Redeem")
@@ -4141,7 +4372,9 @@ local function buildFarmTab()
 	UI.toggle(t, "تفعيل التلفيل التلقائي (Auto Level)", S.autoLevel, function(v) S.autoLevel = v; if v then Quest.reset() else World.stopFarmState() end end, "autoLevel")
 	UIx.questLbl = UI.cardLabel(t, "المهمة الحالية: —", UI.COL.accent)
 	UI.dropdown(t, "وضعية الوقوف", {"فوق الوحش", "تحت الوحش", "خلف الوحش"}, S.farmMode, function(v) S.farmMode = v end, "farmMode")
-	UI.slider(t, "ارتفاع التثبيت الآمن", 8, 28, S.farmHeight, function(v) S.farmHeight = v end, "farmHeight")
+	UI.toggle(t, "التصاق قريب جداً للكلك المضمون (Close Click)", S.closeClick, function(v) S.closeClick = v end, "closeClick")
+	UI.slider(t, "مسافة القرب للكلك (Studs)", 2, 12, S.clickDistance, function(v) S.clickDistance = v end, "clickDistance")
+	UI.slider(t, "ارتفاع التثبيت اليدوي (عند إيقاف القرب)", 2, 24, S.farmHeight, function(v) S.farmHeight = v end, "farmHeight")
 	UI.toggle(t, "تجميع الوحوش (ON=جمع | OFF=واحد واحد)", S.bringMobs, function(v) S.bringMobs = v end, "bringMobs")
 	UI.toggle(t, "تحقق ملكية الشبكة للتجميع", S.verifiedBring, function(v) S.verifiedBring = v end, "verifiedBring")
 	UI.slider(t, "مدى التجميع", 100, 350, S.bringRadius, function(v) S.bringRadius = v end, "bringRadius")
@@ -4262,13 +4495,36 @@ end
 
 local function buildEventTab()
 	local t = UI.tab("الأحداث", "🎁")
-	UI.section(t, "جمع الكاندي والهدايا الشغّالة (بحر 1/2/3)")
-	UI.toggle(t, "جمع الهدايا الشغّالة فقط (لمعان + بوتاتها)", S.autoGiftBoxes, function(v)
+	UI.section(t, "جمع الكاندي والهدايا بكل الجزر (بدون أي مهمة)")
+	UI.toggle(t, "جمع الكاندي والهدايا الشغّالة بكل الجزر (بدون مهمة)", S.autoGiftBoxes, function(v)
 		S.autoGiftBoxes = v
-		if v then RT.giftPatrolIdx, RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0, 0; World.startGiftScan(true) else World.stopFarmState() end
+		if v then
+			World.stopFarmState()
+			table.clear(RT.visitedPatrolIslands)
+			RT.giftPatrolIdx, RT.giftPatrolArrivedAt, RT.giftPatrolMaxWait = 0, 0, 0
+			World.scanLocalIslandQuick()
+			World.startGiftScan(true)
+		else
+			World.stopFarmState()
+		end
 	end, "autoGiftBoxes")
-	UI.toggle(t, "تنقّل ذكي بين جزر البحر الحالي", S.giftIslandPatrol, function(v) S.giftIslandPatrol = v end, "giftIslandPatrol")
-	UI.toggle(t, "فارم الكريسماس (أعداء + هدايا + Krampus)", S.autoChristmas, function(v) S.autoChristmas = v; if not v then World.stopFarmState() end end, "autoChristmas")
+	UI.toggle(t, "دورية شاملة لكل جزر البحر (لا يلتزم بجزيرة واحدة)", S.patrolAllIslands, function(v)
+		S.patrolAllIslands = v
+		S.giftIslandPatrol = v
+		if v then table.clear(RT.visitedPatrolIslands); RT.giftPatrolArrivedAt = 0 end
+	end, "patrolAllIslands")
+	UI.toggle(t, "فارم الكريسماس (أعداء + هدايا + Krampus — بدون مهمة)", S.autoChristmas, function(v)
+		S.autoChristmas = v
+		if v then
+			World.stopFarmState()
+			table.clear(RT.visitedPatrolIslands)
+			RT.giftPatrolArrivedAt = 0
+			World.scanLocalIslandQuick()
+			World.startGiftScan(true)
+		else
+			World.stopFarmState()
+		end
+	end, "autoChristmas")
 	UI.button(t, "فحص الهدايا/الكاندي حولي + نسخ", function()
 		World.startGiftScan(true)
 		local _, gc, cc, mc = World.dumpGiftDiagnostics()
@@ -4464,7 +4720,7 @@ Util.connect(lp.CharacterAdded, function(nc)
 	Nav.cancelMove(); Nav.stopHover(); Nav.stopFly(); Combat.clearActive()
 	RT.noclipActive = false
 	RT.currentMob, RT.lastKilledPos, RT.equippedMode = nil, nil, ""
-	RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, nil, 0, 0
+	RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil, RT.lockedGiftBroken = nil, nil, nil, 0, 0, false
 	RT.giftCandidates, RT.candyCandidates, RT.giftStatusText = {}, {}, ""
 	clearTable(RT.waveSet)
 	for _, ch in ipairs(nc:GetChildren()) do if ch:IsA("Tool") then Combat.bindTool(ch) end end
@@ -4506,12 +4762,14 @@ Util.connect(Svc.Run.Heartbeat, function()
 		end
 		r.AssemblyLinearVelocity, r.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
 		if RT.lookTarget then
-			local aimFull = (RT.activeMode == "فاكهة كلك" or RT.activeMode == "جن" or (RT.activeMode == "فاكهة" and RT.modeFinishing))
-			if aimFull and (RT.lookTarget - RT.hoverPos).Magnitude > 0.5 then
+			local dVec = RT.lookTarget - RT.hoverPos
+			local flatMag = math.sqrt(dVec.X * dVec.X + dVec.Z * dVec.Z)
+			if dVec.Magnitude > 0.35 and flatMag > 0.18 then
 				r.CFrame = CFrame.lookAt(RT.hoverPos, RT.lookTarget)
+			elseif flatMag > 0.05 then
+				r.CFrame = CFrame.lookAt(RT.hoverPos, Vector3.new(RT.lookTarget.X, RT.hoverPos.Y, RT.lookTarget.Z))
 			else
-				local fl = Vector3.new(RT.lookTarget.X, RT.hoverPos.Y, RT.lookTarget.Z)
-				r.CFrame = ((fl - RT.hoverPos).Magnitude > 0.1) and CFrame.lookAt(RT.hoverPos, fl) or (CFrame.new(RT.hoverPos) * (r.CFrame - r.CFrame.Position))
+				r.CFrame = CFrame.new(RT.hoverPos) * (r.CFrame - r.CFrame.Position)
 			end
 		else
 			r.CFrame = CFrame.new(RT.hoverPos) * (r.CFrame - r.CFrame.Position)
@@ -4609,47 +4867,76 @@ local TASKS = {
 			local b = Combat.findMob("Krampus"); if b then Combat.attackMob(b, nil, function() return not S.autoChristmas end, S.bossWeaponMode); return true end
 		end
 		if S.autoGiftBoxes or S.autoChristmas then
+			-- ملاحظة هامة: جمع الكاندي والهدايا لا يحتاج أي مهمة أبداً ولا يسقط لمهام التلفيل
 			local stopFn = function() return not (S.autoGiftBoxes or S.autoChristmas) end
 			if RT.lockedGiftPos then
 				local guard = World.findGiftGuardMob(RT.lockedGiftPos, 240)
 				if guard then
-					RT.lockedGiftSince = os.clock(); RT.lockedGiftGraceUntil = 0
+					RT.lockedGiftSince = os.clock(); RT.lockedGiftGraceUntil = 0; RT.lockedGiftBroken = true
 					RT.giftStatusText = "قتل بوت الهدية: " .. guard.Name
 					local ghrp = guard:FindFirstChild("HumanoidRootPart"); if ghrp then Combat.bring(ghrp.Position, nil, S.bringRadius) end
 					Combat.attackMob(guard, nil, stopFn, S.farmWeaponMode); return true
 				end
 				local g = RT.lockedGift
-				if g and g.Parent and (os.clock() - RT.lockedGiftSince < 25) then
-					local act, vp = World.hasActiveGiftSignal(g)
-					if act and vp then
+				if g and g.Parent then
+					local gh = g:FindFirstChildOfClass("Humanoid")
+					local isHumMob = (gh ~= nil and gh.Health > 0)
+					local maxLockTime = isHumMob and 20.0 or 5.5
+					local act, vp = World.hasActiveGiftSignal(g, not isGiftName(g.Name))
+					if act and vp and (os.clock() - RT.lockedGiftSince < maxLockTime) then
 						RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftGraceUntil = vp, vp.Position, 0
 						RT.giftStatusText = "كسر الهدية: " .. g.Name
-						local gh = g:FindFirstChildOfClass("Humanoid")
-						if gh and gh.Health > 0 then Combat.attackMob(g, nil, stopFn, S.farmWeaponMode)
+						if isHumMob then Combat.attackMob(g, nil, stopFn, S.farmWeaponMode)
 						else Combat.attackGiftTarget(g, vp, stopFn) end
 						return true
 					end
+					if act and vp then
+						-- كائن ثابت غير قابل للكسر في الخريطة: تخطاه لمدة طويلة فوراً حتى لا نعلق في جزيرة واحدة
+						RT.visitedGifts[g] = os.clock() + 900
+						RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil, RT.lockedGiftBroken = nil, nil, nil, 0, 0, false
+						Combat.clearActive(); Nav.stopHover()
+					else
+						RT.lockedGiftBroken = true
+					end
+				else
+					RT.lockedGiftBroken = true
 				end
-				if RT.lockedGiftGraceUntil == 0 then
-					RT.lockedGiftGraceUntil = os.clock() + 2.5; RT.giftStatusText = "انتظار بوتات الهدية..."; Combat.clearActive(); return true
-				elseif os.clock() < RT.lockedGiftGraceUntil then return true end
-				if g then RT.visitedGifts[g] = os.clock() + 12 end
-				RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, nil, 0, 0
+
+				if RT.lockedGiftBroken then
+					if RT.lockedGiftGraceUntil == 0 then
+						RT.lockedGiftGraceUntil = os.clock() + 1.5
+						RT.giftStatusText = "التقاط الكاندي وبوتات الهدية..."
+						Combat.clearActive()
+						World.scanLocalIslandQuick(RT.lockedGiftPos)
+						return true
+					elseif os.clock() < RT.lockedGiftGraceUntil then
+						local nearC, nearCP = World.findCandyDrop(300)
+						if nearC and nearCP then
+							Nav.goTo(nearCP.Position + Vector3.new(0, 2.5, 0), S.tweenSpeed, stopFn)
+							if nearCP.Parent then Nav.touch(nearCP, true) end
+							local pr = nearC:FindFirstChildWhichIsA("ProximityPrompt", true); if pr and pr.Enabled then Nav.prompt(pr) end
+							RT.visitedGifts[nearC] = os.clock() + 10
+						end
+						return true
+					end
+					if g then RT.visitedGifts[g] = os.clock() + 30 end
+					RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil, RT.lockedGiftBroken = nil, nil, nil, 0, 0, false
+				end
 			end
 
 			local em = World.findGiftEventMob(12000)
 			if em then
 				local ehrp = em:FindFirstChild("HumanoidRootPart")
 				if ehrp then
-					RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = nil, nil, ehrp.Position, os.clock(), 0
-					RT.giftStatusText = "مطاردة: " .. em.Name
+					RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil, RT.lockedGiftBroken = nil, nil, ehrp.Position, os.clock(), 0, true
+					RT.giftStatusText = "مطاردة بوت كاندي: " .. em.Name
 					Combat.bring(ehrp.Position, nil, S.bringRadius); Combat.attackMob(em, nil, stopFn, S.farmWeaponMode); return true
 				end
 			end
 
 			local gi, gp, isMob = World.findActiveGift(12000)
 			if gi and gp then
-				RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil = gi, gp, gp.Position, os.clock(), 0
+				RT.lockedGift, RT.lockedGiftPart, RT.lockedGiftPos, RT.lockedGiftSince, RT.lockedGiftGraceUntil, RT.lockedGiftBroken = gi, gp, gp.Position, os.clock(), 0, false
 				RT.giftStatusText = "هدية شغّالة: " .. gi.Name
 				if isMob then Combat.attackMob(gi, nil, stopFn, S.farmWeaponMode) else Combat.attackGiftTarget(gi, gp, stopFn) end
 				return true
@@ -4658,32 +4945,46 @@ local TASKS = {
 			local ci, cp = World.findCandyDrop(12000)
 			if ci and cp then
 				RT.giftStatusText = "جمع كاندي: " .. ci.Name
-				Nav.goTo(cp.Position + Vector3.new(0, 3, 0), S.tweenSpeed, stopFn)
+				Nav.goTo(cp.Position + Vector3.new(0, 2.5, 0), S.tweenSpeed, stopFn)
 				if cp.Parent then Nav.touch(cp, true) end
 				local pr = ci:FindFirstChildWhichIsA("ProximityPrompt", true); if pr and pr.Enabled then Nav.prompt(pr) end
-				RT.visitedGifts[ci] = os.clock() + 8; return true
+				RT.visitedGifts[ci] = os.clock() + 10; return true
 			end
 
-			local patrol = S.giftIslandPatrol and DB.GiftPatrol[SEA]
-			if patrol and #patrol > 0 then
-				World.startGiftScan(false)
+			if S.patrolAllIslands ~= false then
 				local now = os.clock()
 				if RT.giftPatrolArrivedAt > 0 then
 					local waited = now - RT.giftPatrolArrivedAt
-					local scanFinished = (RT.scanDoneAt >= RT.giftPatrolArrivedAt)
-					if (waited < 1.8) or (not scanFinished and now < RT.giftPatrolMaxWait) then return true end
+					if waited < 1.05 then return true end
+					World.scanLocalIslandQuick()
+					if World.findGiftEventMob(12000) or select(1, World.findActiveGift(12000)) or select(1, World.findCandyDrop(12000)) then
+						RT.giftPatrolArrivedAt = 0
+						return true
+					end
 				end
-				RT.giftPatrolIdx = (RT.giftPatrolIdx % #patrol) + 1
-				local stopPt = patrol[RT.giftPatrolIdx]
-				local targetPos = stopPt.pos or (stopPt.island and Nav.islandPos(stopPt.island))
-				if targetPos then
-					RT.giftStatusText = string.format("بحث (بحر %d): %s", SEA, stopPt.name)
-					Nav.goTo(targetPos, S.tweenSpeed, function() return stopFn() or World.findGiftEventMob(12000) ~= nil or World.findActiveGift(12000) ~= nil end)
-					RT.giftPatrolArrivedAt = os.clock(); RT.giftPatrolMaxWait = RT.giftPatrolArrivedAt + 6.0
-					World.startGiftScan(true); return true
+				local nextStop, visIdx, totalIsl = World.nextGiftPatrolStop()
+				if nextStop and nextStop.pos then
+					Nav.stopHover(); Combat.clearActive()
+					RT.giftStatusText = string.format("دورية الجزر (%d/%d): %s", visIdx, totalIsl, nextStop.name)
+					Nav.goTo(nextStop.pos, S.tweenSpeed, function()
+						return stopFn()
+							or World.findGiftEventMob(12000) ~= nil
+							or select(1, World.findActiveGift(12000)) ~= nil
+							or select(1, World.findCandyDrop(12000)) ~= nil
+					end)
+					if not stopFn() then
+						RT.giftPatrolArrivedAt = os.clock()
+						RT.giftPatrolMaxWait = RT.giftPatrolArrivedAt + 1.5
+						World.scanLocalIslandQuick()
+						World.startGiftScan(false)
+					end
+					return true
 				end
 			end
-			RT.giftStatusText = RT.giftScanRunning and "فحص الجزيرة..." or ("بانتظار هدية (بحر " .. SEA .. ")")
+
+			World.startGiftScan(false)
+			RT.giftStatusText = RT.giftScanRunning and "فحص الكاندي والهدايا..." or ("بانتظار هدية (بحر " .. SEA .. ")")
+			return true
 		end
 		if S.autoPresentDrop then
 			local xp, r = Nav.islandPos("North Pole") or Nav.islandPos("Christmas Island"), Util.root()
@@ -5266,6 +5567,9 @@ do
 		if m.name == S.material then validMat = true end
 	end
 	if not validMat then S.material = firstMat end
+	S.giftIslandPatrol = (S.patrolAllIslands ~= false)
+	S.clickDistance = math.clamp(tonumber(S.clickDistance) or 4, 2, 12)
+	S.farmHeight = math.clamp(tonumber(S.farmHeight) or 5, 2, 24)
 
 	UI.refreshAll(); UI.fit(); applyWhite(S.whiteScreen)
 	Util.applyAntiAfk(S.antiAfk); Util.applyRemoveVFX(S.removeVFX)
